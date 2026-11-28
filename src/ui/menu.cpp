@@ -1,0 +1,675 @@
+#include "menu.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+#include "../../third_party/imgui/imgui.h"
+#include "../core/config.hpp"
+
+namespace suite::ui {
+namespace {
+
+constexpr ImU32 kAccentU32    = IM_COL32(56, 189, 248, 255);   // #38BDF8
+constexpr ImU32 kAccentDimU32 = IM_COL32(56, 189, 248, 70);
+constexpr ImVec4 kAccentVec   = ImVec4(0.22f, 0.74f, 0.97f, 1.00f);
+constexpr ImVec4 kMutedText   = ImVec4(0.54f, 0.61f, 0.72f, 1.00f);
+constexpr ImVec4 kCardBg      = ImVec4(0.075f, 0.098f, 0.145f, 0.94f);
+constexpr ImVec4 kSidebarBg   = ImVec4(0.047f, 0.063f, 0.098f, 1.00f);
+
+int g_active_tab = 0;
+
+void hover_tip(const char* zh_desc) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f, 6.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 5.0f);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.055f, 0.075f, 0.115f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.22f, 0.74f, 0.97f, 0.40f));
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(260.0f);
+        ImGui::TextUnformatted(zh_desc);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+    }
+}
+
+void begin_card(const char* id, const char* header, float height = 0.0f) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCardBg);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
+    ImGui::BeginChild(id, ImVec2(0.0f, height), true, ImGuiWindowFlags_None);
+    ImGui::TextColored(kAccentVec, "%s", header);
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+}
+
+void end_card() {
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+bool sidebar_button(const char* label, const char* tip, bool selected) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x;
+    const float h = 34.0f;
+
+    ImGui::PushID(label);
+    const bool clicked = ImGui::InvisibleButton("##nav", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+
+    if (selected) {
+        dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), IM_COL32(56, 189, 248, 28), 5.0f);
+        dl->AddRectFilled(ImVec2(pos.x, pos.y + 6.0f), ImVec2(pos.x + 3.0f, pos.y + h - 6.0f), kAccentU32, 1.5f);
+    } else if (hovered) {
+        dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), IM_COL32(255, 255, 255, 14), 5.0f);
+    }
+
+    const ImVec2 tsz = ImGui::CalcTextSize(label);
+    const ImU32 tcol = selected ? IM_COL32(238, 246, 255, 255)
+                                : (hovered ? IM_COL32(205, 220, 238, 255) : IM_COL32(142, 158, 182, 255));
+    dl->AddText(ImVec2(pos.x + 14.0f, pos.y + (h - tsz.y) * 0.5f), tcol, label);
+    hover_tip(tip);
+    return clicked;
+}
+
+void render_ragebot_page() {
+    // Compact top telemetry & preset bar
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCardBg);
+    ImGui::BeginChild("rage_bar", ImVec2(0.0f, 44.0f), true, ImGuiWindowFlags_NoScrollbar);
+    ImGui::Checkbox("Master Enable", &g_cfg.aim.enabled);
+    hover_tip("启用自瞄与弹道核心引擎");
+    ImGui::SameLine(0.0f, 14.0f);
+    ImGui::Checkbox("Pause [F6]", &g_cfg.aim.paused);
+    hover_tip("临时暂停自瞄（快捷键 F6）");
+    ImGui::SameLine(0.0f, 20.0f);
+    if (ImGui::Button("Rage Preset", ImVec2(96.0f, 24.0f))) {
+        g_cfg.apply_rage_preset();
+    }
+    hover_tip("应用大陀螺全自动 Rage 预设");
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button("Legit Preset", ImVec2(96.0f, 24.0f))) {
+        g_cfg.apply_legit_preset();
+    }
+    hover_tip("应用低 FOV 平滑自然 Legit 预设");
+    ImGui::SameLine(0.0f, 16.0f);
+    ImGui::TextColored(kMutedText, "Spread %.2f°  |  Pred %s  |  pSilent %s",
+                       g_cfg.stats.predicted_spread_deg,
+                       g_cfg.stats.prediction_ok ? "OK" : "OFF",
+                       g_cfg.stats.psilent_active ? "ON" : "OFF");
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    ImGui::Spacing();
+
+    if (ImGui::BeginTable("rage_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        begin_card("card_ballistics", "BALLISTICS & HITSCAN", 242.0f);
+        ImGui::Checkbox("Silent Aim", &g_cfg.aim.silent);
+        hover_tip("静默瞄准：本地镜头不晃动，仅在指令包内锁敌");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("pSilent", &g_cfg.aim.psilent);
+        hover_tip("发包静默：开火帧通过 bSendPacket 扼包隐藏瞬间甩枪");
+
+        ImGui::Checkbox("Engine Prediction", &g_cfg.aim.engine_prediction);
+        hover_tip("完整引擎预测（SetupMove + ProcessMovement + UpdateSpread）");
+        ImGui::Checkbox("No-Spread", &g_cfg.aim.no_spread);
+        hover_tip("基于 SharedRandomFloat 的精准反散布抵消");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Shotgun Cluster", &g_cfg.aim.shotgun_cluster);
+        hover_tip("霰弹枪多弹丸落点簇中心最优偏移");
+
+        ImGui::Checkbox("No-Recoil", &g_cfg.aim.no_recoil);
+        hover_tip("抵消预测后的 PunchAngle 实际枪口上抬");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("No Visual Recoil", &g_cfg.aim.no_visual_recoil);
+        hover_tip("渲染阶段屏蔽镜头后坐力抖动");
+
+        ImGui::Checkbox("SetupBones 360°", &g_cfg.aim.force_setup_bones);
+        hover_tip("强制重建离屏与背后目标的实时骨骼矩阵");
+        ImGui::Checkbox("Multipoint", &g_cfg.aim.multipoint);
+        hover_tip("扫描 Hitbox 中心与边缘多点以打击掩体露头目标");
+        if (g_cfg.aim.multipoint) {
+            ImGui::SameLine(145.0f);
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::SliderFloat("##mp_scale", &g_cfg.aim.multipoint_scale, 0.25f, 0.85f, "Scale %.2f");
+            hover_tip("多点外扩缩放比例（0.25–0.85）");
+        }
+
+        ImGui::Checkbox("Autowall", &g_cfg.aim.autowall);
+        hover_tip("自动穿透普感尸群与薄木板/铁网/玻璃等可穿掩体");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Visibility Check", &g_cfg.aim.vis_check);
+        hover_tip("射线可见性检测（与 Autowall 配合使用）");
+
+        ImGui::Checkbox("LagComp Align", &g_cfg.aim.lagcomp_align);
+        hover_tip("将 cmd->tick_count 与目标模拟时间 + Lerp 对齐");
+        end_card();
+
+        ImGui::Spacing();
+
+        begin_card("card_weapon", "WEAPON & CYCLE", 136.0f);
+        ImGui::Checkbox("Melee Aimbot", &g_cfg.aim.melee_aimbot);
+        hover_tip("近战武器 360° 自动锁敌挥砍");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Auto-Pistol", &g_cfg.aim.auto_pistol);
+        hover_tip("按住左键自动连发手枪与马格南");
+
+        ImGui::Checkbox("Instant Reload", &g_cfg.aim.auto_reload_instant);
+        hover_tip("空弹夹精确帧立即换弹，跳过 0.15s 干响惩罚");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Shotgun Interrupt", &g_cfg.aim.shotgun_interrupt_reload);
+        hover_tip("霰弹枪装弹中遇敌立刻打断并射击（装进 >=1 发即可）");
+
+        ImGui::Checkbox("Fast Cycle Q-Q", &g_cfg.aim.fast_melee_qq);
+        hover_tip("近战挥砍与栓动狙击（AWP/Scout）自动 Q-Q 取消后摇");
+        end_card();
+
+        ImGui::TableNextColumn();
+        begin_card("card_trigger", "TARGETING & TRIGGER", 242.0f);
+        ImGui::Checkbox("Auto-Fire", &g_cfg.aim.auto_fire);
+        hover_tip("发现可命中目标时自动开火");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("On-Fire Only", &g_cfg.aim.on_fire_only);
+        hover_tip("关闭自动开火时，仅在手动开火帧触发锁敌");
+
+        ImGui::Checkbox("Alt Key (Mouse5)", &g_cfg.aim.use_alt_key);
+        hover_tip("仅在按住鼠标侧键5时激活自瞄");
+
+        static const char* kHitboxes[] = {"Head", "Chest", "Smart Hitscan"};
+        static const char* kPriorities[] = {"FOV", "Threat / Distance"};
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##hitbox", &g_cfg.aim.hitbox_mode, kHitboxes, 3);
+        hover_tip("瞄准部位：锁头 / 锁胸 / 智能多部位（特感锁头，Boss锁胸）");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##prio", &g_cfg.aim.priority_mode, kPriorities, 2);
+        hover_tip("目标排序：准星夹角最小 / 距离与威胁度优先");
+
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##fov", &g_cfg.aim.fov, 1.0f, 180.0f, "FOV  %.1f°");
+        hover_tip("最大索敌视场角（180° 为全向 360° 锁敌）");
+        if (!g_cfg.aim.silent) {
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::SliderFloat("##smooth", &g_cfg.aim.smooth, 1.0f, 20.0f, "Smooth  %.1f");
+            hover_tip("非静默模式下的镜头平滑度");
+        }
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##maxdist", &g_cfg.aim.max_dist, 400.0f, 4500.0f, "Range  %.0f u");
+        hover_tip("最大索敌距离（Source 单位）");
+
+        ImGui::Checkbox("Specials", &g_cfg.aim.target_specials);
+        hover_tip("锁定特殊感染者");
+        ImGui::SameLine(100.0f);
+        ImGui::Checkbox("Tank", &g_cfg.aim.target_tank);
+        hover_tip("锁定 Tank");
+        ImGui::SameLine(175.0f);
+        ImGui::Checkbox("Witch", &g_cfg.aim.target_witch);
+        hover_tip("锁定 Witch");
+        ImGui::Checkbox("Commons", &g_cfg.aim.target_commons);
+        hover_tip("锁定普通感染者");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Enraged Witch Only", &g_cfg.aim.witch_only_enraged);
+        hover_tip("仅在 Witch 已被激怒后才锁定，避免误触");
+        end_card();
+
+        ImGui::Spacing();
+
+        begin_card("card_safety", "TACTICAL FILTERS", 136.0f);
+        ImGui::Checkbox("Anti Friendly-Fire", &g_cfg.aim.anti_friendly_fire);
+        hover_tip("弹道射线检测到队友阻挡时自动停火，防止友伤");
+        ImGui::Checkbox("Rescue Pinned First", &g_cfg.aim.rescue_pinned_first);
+        hover_tip("正在控制队友的特感（舌头/猎手/猴/牛）享有最高优先级");
+        ImGui::Checkbox("Hold Close Boomer", &g_cfg.aim.avoid_close_boomer);
+        hover_tip("Boomer 距离小于 135u 时停火，避免贴脸炸胆汁");
+        end_card();
+
+        ImGui::EndTable();
+    }
+}
+
+void render_antiaim_page() {
+    if (ImGui::BeginTable("aa_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        begin_card("card_aa_angles", "ANTI-AIM", 300.0f);
+        ImGui::Checkbox("Enable Anti-Aim", &g_cfg.aa.enabled);
+        hover_tip("启用非开火帧大陀螺 / 偏转视角（不影响本地镜头与移动）");
+
+        static const char* kPitchModes[] = {"Pitch: Off", "Pitch: Down (+89°)", "Pitch: Up (-89°)", "Pitch: Zero (0°)"};
+        static const char* kYawModes[] = {"Yaw: Off", "Yaw: Spinbot", "Yaw: Fast Jitter", "Yaw: Backward Jitter"};
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##aa_pitch", &g_cfg.aa.pitch_mode, kPitchModes, 4);
+        hover_tip("服务端俯仰角模式");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##aa_yaw", &g_cfg.aa.yaw_mode, kYawModes, 4);
+        hover_tip("服务端偏航角旋转/抖动模式");
+
+        if (g_cfg.aa.yaw_mode == 1) {
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::SliderFloat("##spin", &g_cfg.aa.spin_speed, 5.0f, 95.0f, "Spin  %.1f°/tick");
+            hover_tip("每 Tick 陀螺旋转角速度");
+        } else if (g_cfg.aa.yaw_mode >= 2) {
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::SliderFloat("##jitter", &g_cfg.aa.jitter_range, 15.0f, 180.0f, "Jitter  %.0f°");
+            hover_tip("左右抖动幅度");
+        }
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderInt("##fakelag", &g_cfg.aa.fakelag_choke, 0, 6, "FakeLag  %d ticks");
+        hover_tip("非开火帧额外扼包数量（0 表示关闭）");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::TextColored(kMutedText, "Real Pitch: %.1f°   |   Real Yaw: %.1f°",
+                           g_cfg.stats.aa_real_pitch, g_cfg.stats.aa_real_yaw);
+        ImGui::TextColored(kMutedText, "Choked Packets: %d", g_cfg.stats.choked_ticks);
+        end_card();
+
+        ImGui::TableNextColumn();
+        begin_card("card_aa_cam", "CAMERA & DEBUG OVERLAY", 300.0f);
+        ImGui::Checkbox("Thirdperson [F5]", &g_cfg.aa.thirdperson);
+        hover_tip("开启第三人称视角并实时镜像大陀螺姿态（快捷键 F5）");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##tpdist", &g_cfg.aa.thirdperson_dist, 60.0f, 220.0f, "Distance  %.0f u");
+        hover_tip("第三人称镜头后拉距离（带墙体防穿模检测）");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::Checkbox("FOV Circle", &g_cfg.aim.draw_fov);
+        hover_tip("在准星周围绘制自瞄 FOV 范围圈（FOV < 80° 时显示）");
+        ImGui::Checkbox("Target Line", &g_cfg.aim.draw_target_line);
+        hover_tip("从屏幕中心绘制连线至当前锁定目标");
+        ImGui::Checkbox("Aim Point & PEN Tag", &g_cfg.dbg.show_aim_point);
+        hover_tip("显示精确命中落点与穿墙穿透次数标记");
+        ImGui::Checkbox("Hitbox Spheres", &g_cfg.dbg.show_hitboxes);
+        hover_tip("在目标身上绘制扫描到的 3D Hitbox 调试球体");
+        ImGui::Checkbox("AA Yaw Compass", &g_cfg.dbg.show_aa_indicator);
+        hover_tip("在准星旁显示当前服务端真实朝向指针");
+        end_card();
+
+        ImGui::EndTable();
+    }
+}
+
+void render_visuals_page() {
+    if (ImGui::BeginTable("vis_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        begin_card("card_esp_filter", "ESP ENTITIES", 242.0f);
+        ImGui::Checkbox("Enable ESP", &g_cfg.esp.enabled);
+        hover_tip("启用 3D 透视总开关");
+        ImGui::Spacing();
+
+        ImGui::Checkbox("Survivors", &g_cfg.esp.show_survivors);
+        hover_tip("显示队友 / Bot 信息与状态（被控/倒地/黑白）");
+        ImGui::Checkbox("Specials & Bosses", &g_cfg.esp.show_specials);
+        hover_tip("显示特感、Tank 与 Witch");
+        ImGui::Checkbox("Common Infected", &g_cfg.esp.show_commons);
+        hover_tip("显示普通感染者简框");
+        ImGui::Checkbox("Supplies & Weapons", &g_cfg.esp.show_supplies);
+        hover_tip("显示医疗物资、投掷物与高阶武器刷新点");
+
+        ImGui::Spacing();
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##sup_dist", &g_cfg.esp.max_supply_dist, 400.0f, 3500.0f, "Supply Range  %.0f u");
+        hover_tip("物资透视最大距离");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##com_dist", &g_cfg.esp.max_common_dist, 400.0f, 2500.0f, "Common Range  %.0f u");
+        hover_tip("普感透视最大距离");
+        end_card();
+
+        ImGui::Spacing();
+
+        begin_card("card_world_fx", "WORLD & CAMERA", 162.0f);
+        static const char* kLightModes[] = {"Lighting: Default", "Lighting: Clear Boost", "Lighting: Fullbright"};
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##maplight", &g_cfg.esp.map_light_mode, kLightModes, 3);
+        hover_tip("地图高亮：默认 / 去雾增亮（保留层次感）/ 极致全亮 Fullbright");
+
+        ImGui::Checkbox("Override FOV", &g_cfg.esp.override_fov);
+        hover_tip("自定义世界相机视野角（开镜狙击时自动保持缩放）");
+        if (g_cfg.esp.override_fov) {
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::SliderFloat("##camfov", &g_cfg.esp.camera_fov, 75.0f, 135.0f, "Camera FOV  %.0f°");
+            hover_tip("主视角广角视野（75°–135°）");
+        }
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##vmfov", &g_cfg.esp.viewmodel_fov, 51.0f, 95.0f, "Viewmodel FOV  %.0f°");
+        hover_tip("持枪手臂视野距离（cl_viewmodelfovsurvivor）");
+        end_card();
+
+        ImGui::TableNextColumn();
+        begin_card("card_esp_style", "ELEMENTS & COLORS", 412.0f);
+        ImGui::Checkbox("Corner Box", &g_cfg.esp.show_boxes);
+        hover_tip("绘制边角包围盒");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Health Bar", &g_cfg.esp.show_healthbar);
+        hover_tip("绘制实血与虚血双层血条");
+
+        ImGui::Checkbox("Skeleton", &g_cfg.esp.show_skeletons);
+        hover_tip("绘制实时骨骼线条与头部圆圈");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Snaplines", &g_cfg.esp.show_snaplines);
+        hover_tip("从屏幕底部绘制射线连接特感与 Boss");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::ColorEdit4("Survivor", g_cfg.esp.col_survivor, ImGuiColorEditFlags_NoInputs);
+        hover_tip("队友 ESP 颜色");
+        ImGui::SameLine(145.0f);
+        ImGui::ColorEdit4("Special", g_cfg.esp.col_special, ImGuiColorEditFlags_NoInputs);
+        hover_tip("特感 ESP 颜色");
+
+        ImGui::ColorEdit4("Tank", g_cfg.esp.col_tank, ImGuiColorEditFlags_NoInputs);
+        hover_tip("Tank ESP 颜色");
+        ImGui::SameLine(145.0f);
+        ImGui::ColorEdit4("Witch", g_cfg.esp.col_witch, ImGuiColorEditFlags_NoInputs);
+        hover_tip("Witch ESP 颜色");
+
+        ImGui::ColorEdit4("Common", g_cfg.esp.col_common, ImGuiColorEditFlags_NoInputs);
+        hover_tip("普通感染者 ESP 颜色");
+        ImGui::SameLine(145.0f);
+        ImGui::ColorEdit4("Supply", g_cfg.esp.col_supply, ImGuiColorEditFlags_NoInputs);
+        hover_tip("物资与武器 ESP 颜色");
+        end_card();
+
+        ImGui::EndTable();
+    }
+}
+
+void render_movement_page() {
+    if (ImGui::BeginTable("move_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        begin_card("card_move_air", "AIR CONTROL", 240.0f);
+        ImGui::Checkbox("Bunnyhop [F7]", &g_cfg.move.bhop_enabled);
+        hover_tip("按住空格完美落地起跳（含起跳帧加速，快捷键 F7）");
+        ImGui::Checkbox("Auto-Strafe [F8]", &g_cfg.move.auto_strafe);
+        hover_tip("CS:GO 级全向解析空中加速与转向（快捷键 F8）");
+        static const char* kStrafeModes[] = {"Mode: Omni-Directional", "Mode: Speed Focus (90°)"};
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##strafemode", &g_cfg.move.strafe_mode, kStrafeModes, 2);
+        hover_tip("零掉速全向空中甩尾（按 A/D/S 全程不掉速高速拐弯与满速 U 型掉头）/ 纯 90° 直线加速");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##aggr", &g_cfg.move.strafe_aggressiveness, 0.0f, 1.0f, "Turn Authority  %.2f");
+        hover_tip("零掉速转向力度（1.0 = 60 u/s 满额零掉速高速甩尾，0.0 = 纯 90° 加速）");
+        ImGui::Checkbox("Crouch-Bhop", &g_cfg.move.crouch_bhop);
+        hover_tip("空中自动下蹲抬脚越障（默认关闭，台阶/斜坡建议关闭防掉速）");
+        end_card();
+
+        ImGui::TableNextColumn();
+        begin_card("card_move_util", "UTILITY", 240.0f);
+        ImGui::Checkbox("Anti-Slow", &g_cfg.move.anti_slow);
+        hover_tip("受击减速/红血跛行/泥水/抱油桶时自动连跳+90°空速绕过地面减速");
+        ImGui::Checkbox("Fast-Ladder", &g_cfg.move.fast_ladder);
+        hover_tip("45° 斜角静默极速爬梯（约 1.41× 速度，服务端合法）");
+        ImGui::Checkbox("EdgeJump [F9]", &g_cfg.move.edge_jump);
+        hover_tip("按住左 Alt 在平台边缘精确起跳（快捷键 F9）");
+        end_card();
+
+        ImGui::EndTable();
+    }
+
+    ImGui::Spacing();
+    begin_card("card_move_meter", "SPEED TELEMETRY", 92.0f);
+    const float spd = g_cfg.stats.speed_2d;
+    char spd_buf[64]{};
+    std::snprintf(spd_buf, sizeof(spd_buf), "%.1f u/s   (Peak %.1f u/s)", spd, g_cfg.stats.peak_speed_2d);
+    ImGui::ProgressBar(std::clamp(spd / 550.0f, 0.0f, 1.0f), ImVec2(-106.0f, 22.0f), spd_buf);
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button("Reset Peak", ImVec2(98.0f, 22.0f))) {
+        g_cfg.stats.peak_speed_2d = 0.0f;
+    }
+    hover_tip("重置本局历史最高地速记录");
+    end_card();
+}
+
+void render_radar_page() {
+    begin_card("card_radar", "2D RADAR", 270.0f);
+    ImGui::Checkbox("Enable Radar", &g_cfg.radar.enabled);
+    hover_tip("开启独立 2D 战术雷达窗口（菜单打开时可拖动）");
+    ImGui::Spacing();
+
+    ImGui::SetNextItemWidth(280.0f);
+    ImGui::SliderFloat("Size", &g_cfg.radar.size_px, 160.0f, 400.0f, "%.0f px");
+    hover_tip("雷达窗口尺寸");
+    ImGui::SetNextItemWidth(280.0f);
+    ImGui::SliderFloat("Range", &g_cfg.radar.range_units, 600.0f, 4500.0f, "%.0f u");
+    hover_tip("雷达探测半径");
+    ImGui::SetNextItemWidth(280.0f);
+    ImGui::SliderFloat("Opacity", &g_cfg.radar.bg_alpha, 0.20f, 0.95f, "%.2f");
+    hover_tip("雷达背景不透明度");
+
+    ImGui::Spacing();
+    ImGui::Checkbox("Show Commons", &g_cfg.radar.show_commons);
+    hover_tip("在雷达上显示普通感染者红点");
+    ImGui::SameLine(160.0f);
+    ImGui::Checkbox("Show Supplies", &g_cfg.radar.show_supplies);
+    hover_tip("在雷达上显示医疗与投掷物资");
+    end_card();
+}
+
+void render_config_page() {
+    if (ImGui::BeginTable("cfg_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        begin_card("card_cfg_prof", "PROFILES & SYSTEM", 185.0f);
+        static const char* kProfiles[] = {"rage.ini", "legit.ini", "speedrun.ini"};
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##prof", &g_cfg.ui.active_profile, kProfiles, 3);
+        hover_tip("选择本地配置文件槽位");
+
+        if (ImGui::Button("Save", ImVec2(82.0f, 26.0f))) {
+            g_cfg.save(g_cfg.ui.active_profile);
+        }
+        hover_tip("保存当前配置到文件");
+        ImGui::SameLine(0.0f, 8.0f);
+        if (ImGui::Button("Load", ImVec2(82.0f, 26.0f))) {
+            g_cfg.load(g_cfg.ui.active_profile);
+        }
+        hover_tip("从文件加载配置");
+        ImGui::SameLine(0.0f, 8.0f);
+        if (ImGui::Button("Unload [DEL]", ImVec2(-1.0f, 26.0f))) {
+            g_cfg.unload_requested.store(true);
+        }
+        hover_tip("恢复所有 Hook 并安全卸载 DLL（快捷键 DEL）");
+
+        ImGui::Spacing();
+        ImGui::Checkbox("Watermark", &g_cfg.ui.show_watermark);
+        hover_tip("显示右上角极简状态水印");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Debug Console", &g_cfg.ui.debug_console);
+        hover_tip("打开外部控制台输出日志");
+        end_card();
+
+        ImGui::TableNextColumn();
+        begin_card("card_cfg_info", "RUNTIME MODULES", 185.0f);
+        ImGui::TextColored(kMutedText, "client.dll     0x%08X", g_cfg.stats.cli_base);
+        ImGui::TextColored(kMutedText, "engine.dll     0x%08X", g_cfg.stats.eng_base);
+        ImGui::TextColored(kMutedText, "ClientMode VT  0x%08X", g_cfg.stats.cm_vtable);
+        ImGui::TextColored(kMutedText, "D3D9 Device    0x%08X", g_cfg.stats.d3d_device);
+        ImGui::TextColored(kMutedText, "VGUI Surface   0x%08X", g_cfg.stats.surface_inst);
+        end_card();
+
+        ImGui::EndTable();
+    }
+
+    ImGui::Spacing();
+    begin_card("card_cfg_log", "EVENT LOG", 190.0f);
+    const auto logs = g_cfg.copy_logs();
+    for (const auto& line : logs) {
+        ImGui::TextUnformatted(line.c_str());
+    }
+    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) {
+        ImGui::SetScrollHereY(1.0f);
+    }
+    end_card();
+}
+
+}  // namespace
+
+void apply_theme() {
+    ImGuiStyle& s = ImGui::GetStyle();
+    s.WindowRounding    = 8.0f;
+    s.ChildRounding     = 6.0f;
+    s.FrameRounding     = 4.0f;
+    s.GrabRounding      = 4.0f;
+    s.PopupRounding     = 5.0f;
+    s.ScrollbarRounding = 6.0f;
+    s.WindowPadding     = ImVec2(0.0f, 0.0f);
+    s.FramePadding      = ImVec2(8.0f, 4.0f);
+    s.ItemSpacing       = ImVec2(8.0f, 7.0f);
+    s.WindowBorderSize  = 1.0f;
+    s.ChildBorderSize   = 1.0f;
+    s.FrameBorderSize   = 0.0f;
+    s.ScrollbarSize     = 8.0f;
+
+    ImVec4* c = s.Colors;
+    c[ImGuiCol_Text]                 = ImVec4(0.91f, 0.94f, 0.98f, 1.00f);
+    c[ImGuiCol_TextDisabled]         = ImVec4(0.48f, 0.55f, 0.65f, 1.00f);
+    c[ImGuiCol_WindowBg]             = ImVec4(0.055f, 0.072f, 0.110f, 0.97f);
+    c[ImGuiCol_ChildBg]              = kCardBg;
+    c[ImGuiCol_PopupBg]              = ImVec4(0.060f, 0.080f, 0.125f, 0.98f);
+    c[ImGuiCol_Border]               = ImVec4(0.15f, 0.22f, 0.34f, 0.72f);
+    c[ImGuiCol_FrameBg]              = ImVec4(0.105f, 0.138f, 0.205f, 1.00f);
+    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.145f, 0.195f, 0.285f, 1.00f);
+    c[ImGuiCol_FrameBgActive]        = ImVec4(0.180f, 0.255f, 0.375f, 1.00f);
+    c[ImGuiCol_TitleBg]              = ImVec4(0.047f, 0.063f, 0.098f, 1.00f);
+    c[ImGuiCol_TitleBgActive]        = ImVec4(0.055f, 0.075f, 0.118f, 1.00f);
+    c[ImGuiCol_CheckMark]            = kAccentVec;
+    c[ImGuiCol_SliderGrab]           = kAccentVec;
+    c[ImGuiCol_SliderGrabActive]     = ImVec4(0.42f, 0.84f, 1.00f, 1.00f);
+    c[ImGuiCol_Button]               = ImVec4(0.125f, 0.175f, 0.265f, 1.00f);
+    c[ImGuiCol_ButtonHovered]        = ImVec4(0.175f, 0.265f, 0.400f, 1.00f);
+    c[ImGuiCol_ButtonActive]         = ImVec4(0.200f, 0.360f, 0.560f, 1.00f);
+    c[ImGuiCol_Header]               = ImVec4(0.140f, 0.240f, 0.370f, 0.85f);
+    c[ImGuiCol_HeaderHovered]        = ImVec4(0.180f, 0.320f, 0.490f, 0.92f);
+    c[ImGuiCol_HeaderActive]         = ImVec4(0.220f, 0.400f, 0.600f, 1.00f);
+    c[ImGuiCol_PlotHistogram]        = kAccentVec;
+    c[ImGuiCol_Separator]            = ImVec4(0.16f, 0.23f, 0.35f, 0.65f);
+}
+
+void render_watermark(float fps) {
+    if (!g_cfg.ui.show_watermark) return;
+
+    char text[128]{};
+    const int fps_i = std::max(0, static_cast<int>(fps + 0.5f));
+    if (g_cfg.stats.in_game) {
+        const char* mode = g_cfg.aim.paused
+            ? "PAUSED"
+            : (g_cfg.aa.enabled ? "RAGE" : (g_cfg.aim.silent ? "SILENT" : "LEGIT"));
+        std::snprintf(text, sizeof(text), "L4D2 Suite  |  %s  |  %d fps  |  %.0f u/s  |  HOME",
+                      mode, fps_i, g_cfg.stats.speed_2d);
+    } else {
+        std::snprintf(text, sizeof(text), "L4D2 Suite  |  IDLE  |  %d fps  |  HOME", fps_i);
+    }
+
+    const ImVec2 tsz = ImGui::CalcTextSize(text);
+    const float pad_x = 12.0f;
+    const float pad_y = 6.0f;
+    const float pill_w = tsz.x + pad_x * 2.0f;
+    const float pill_h = tsz.y + pad_y * 2.0f + 2.0f;
+    const float disp_w = ImGui::GetIO().DisplaySize.x;
+
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ImVec2 p0(disp_w - pill_w - 16.0f, 14.0f);
+    const ImVec2 p1(p0.x + pill_w, p0.y + pill_h);
+
+    dl->AddRectFilled(p0, p1, IM_COL32(13, 18, 28, 224), 5.0f);
+    dl->AddRect(p0, p1, IM_COL32(38, 56, 86, 175), 5.0f, 0, 1.0f);
+    dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y), ImVec2(p1.x - 2.0f, p0.y + 2.0f), kAccentU32, 1.0f);
+    dl->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y + 1.0f), IM_COL32(232, 240, 250, 245), text);
+}
+
+void render_menu() {
+    if (!g_cfg.ui.menu_open) return;
+
+    ImGui::SetNextWindowSize(ImVec2(768.0f, 510.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(220.0f, 100.0f), ImGuiCond_FirstUseEver);
+
+    const ImGuiWindowFlags win_flags =
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize;
+
+    if (ImGui::Begin("##L4D2SuiteMain", &g_cfg.ui.menu_open, win_flags)) {
+        const ImVec2 wpos = ImGui::GetWindowPos();
+        const ImVec2 wsz = ImGui::GetWindowSize();
+        ImDrawList* wdl = ImGui::GetWindowDrawList();
+
+        // Top accent bar + sleek 34px draggable header (native ImGui drag on non-child area)
+        constexpr float kHeaderH = 34.0f;
+        wdl->AddRectFilled(wpos, ImVec2(wpos.x + wsz.x, wpos.y + kHeaderH), IM_COL32(11, 15, 24, 255));
+        wdl->AddRectFilled(wpos, ImVec2(wpos.x + wsz.x, wpos.y + 2.0f), kAccentU32);
+        wdl->AddLine(ImVec2(wpos.x, wpos.y + kHeaderH), ImVec2(wpos.x + wsz.x, wpos.y + kHeaderH),
+                     IM_COL32(36, 52, 78, 175), 1.0f);
+
+        wdl->AddText(ImVec2(wpos.x + 14.0f, wpos.y + 9.0f), kAccentU32, "L4D2 SUITE");
+        wdl->AddText(ImVec2(wpos.x + 106.0f, wpos.y + 9.0f), IM_COL32(125, 142, 168, 220), "v2.4");
+
+        // Top-right close button inside header
+        ImGui::SetCursorPos(ImVec2(wsz.x - 32.0f, 6.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.22f, 0.28f, 0.70f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.95f, 0.25f, 0.32f, 0.90f));
+        if (ImGui::Button("X", ImVec2(24.0f, 22.0f))) {
+            g_cfg.ui.menu_open = false;
+        }
+        hover_tip("关闭菜单（快捷键 HOME）");
+        ImGui::PopStyleColor(3);
+
+        // Move below header bar
+        ImGui::SetCursorPos(ImVec2(0.0f, kHeaderH));
+
+        // Left Navigation Sidebar
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kSidebarBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 12.0f));
+        ImGui::BeginChild("sidebar", ImVec2(150.0f, 0.0f), false);
+
+        if (sidebar_button("Ragebot", "自瞄、无散布、无后坐力、穿墙与武器循环", g_active_tab == 0)) g_active_tab = 0;
+        if (sidebar_button("Anti-Aim", "大陀螺偏转、第三人称与弹道调试叠加层", g_active_tab == 1)) g_active_tab = 1;
+        if (sidebar_button("Visuals", "3D 透视、骨骼、血条与物资筛选", g_active_tab == 2)) g_active_tab = 2;
+        if (sidebar_button("Movement", "连跳、90° 自动加速、蹲跳与极速爬梯", g_active_tab == 3)) g_active_tab = 3;
+        if (sidebar_button("Radar", "2D 战术雷达尺寸与目标过滤", g_active_tab == 4)) g_active_tab = 4;
+        if (sidebar_button("Config", "配置文件读写、模块信息与事件日志", g_active_tab == 5)) g_active_tab = 5;
+
+        // Bottom live status block inside sidebar
+        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 56.0f);
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::TextColored(kMutedText, "Lock: %s",
+                           g_cfg.stats.aim_has_target ? g_cfg.stats.aim_target_label : "-");
+        ImGui::TextColored(kMutedText, "HOME Menu | DEL Exit");
+
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+
+        // Vertical divider + Right Content Area
+        ImGui::SameLine(0.0f, 0.0f);
+        const ImVec2 div_p = ImGui::GetCursorScreenPos();
+        wdl->AddLine(div_p, ImVec2(div_p.x, wpos.y + wsz.y), IM_COL32(36, 52, 78, 175), 1.0f);
+
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.072f, 0.110f, 1.00f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+        ImGui::BeginChild("content_area", ImVec2(0.0f, 0.0f), false);
+
+        switch (g_active_tab) {
+            case 0: render_ragebot_page(); break;
+            case 1: render_antiaim_page(); break;
+            case 2: render_visuals_page(); break;
+            case 3: render_movement_page(); break;
+            case 4: render_radar_page(); break;
+            case 5: render_config_page(); break;
+            default: break;
+        }
+
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+    ImGui::End();
+}
+
+}  // namespace suite::ui

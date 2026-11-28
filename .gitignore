@@ -1,0 +1,38 @@
+# Compiled binaries & build intermediates (distribute binaries via GitHub Releases)
+*.exe
+*.dll
+*.o
+*.obj
+*.pdb
+*.lib
+*.exp
+*.a
+*.log
+release/
+
+# Local runtime configs & personal notes
+configs/
+Agent-*.md
+.env
+.env.*
+
+# Standalone research / dumper / prototype files in workspace root
+l4d2_bhop.cpp
+l4d2_esp.cpp
+l4d2_injector.cpp
+l4d2_inspector.cpp
+l4d2_netvar_dumper.cpp
+l4d2_panel.cpp
+l4d2_radar.cpp
+l4d2_sdk_dumper.cpp
+l4d2_interfaces.txt
+l4d2_netvars.hpp
+l4d2_netvars.txt
+l4d2_sdk_report.txt
+
+# Editor & OS metadata
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
