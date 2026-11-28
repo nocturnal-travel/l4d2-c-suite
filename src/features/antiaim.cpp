@@ -6,6 +6,7 @@
 #include "../../l4d2_sdk_offsets.hpp"
 #include "../core/config.hpp"
 #include "../core/sdk.hpp"
+#include "speed.hpp"
 
 namespace suite::antiaim {
 namespace {
@@ -46,6 +47,16 @@ void fix_movement(CUserCmd* cmd, float orig_yaw_deg, float orig_fwd, float orig_
 }
 
 void on_create_move(CUserCmd* cmd, uintptr_t lp, bool is_firing_tick, bool* send_packet) noexcept {
+    // Yield packet & angle authority during speedhack multi-tick batches to prevent choke overflow
+    if (speed::should_suppress_fakelag_aa()) {
+        g_choked = 0;
+        g_cfg.stats.psilent_active = false;
+        g_cfg.stats.choked_ticks = 0;
+        g_cfg.stats.aa_real_yaw = cmd->viewangles.y;
+        g_cfg.stats.aa_real_pitch = cmd->viewangles.x;
+        return;
+    }
+
     g_cfg.stats.psilent_active = (send_packet != nullptr && g_cfg.aim.psilent);
 
     // Handle pSilent packet choking on the firing tick

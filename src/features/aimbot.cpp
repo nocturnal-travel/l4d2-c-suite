@@ -11,8 +11,10 @@
 #include "../core/config.hpp"
 #include "../core/sdk.hpp"
 #include "antiaim.hpp"
+#include "fx.hpp"
 #include "hitbox_autowall.hpp"
 #include "prediction.hpp"
+#include "speed.hpp"
 #include "spread.hpp"
 
 namespace suite::aimbot {
@@ -35,11 +37,12 @@ bool is_semi_auto_pistol(const std::string& cls) noexcept {
 }
 
 bool is_bolt_action_sniper(const std::string& cls) noexcept {
-    return cls == "CSniperRifle_AWP" || cls == "CSniperRifle_Scout" ||
-           cls == "CWeaponAWP" || cls == "CWeaponScout";
+    // Verified live from l4d2_interfaces.txt: CSniper_AWP, CSniper_Scout
+    return cls == "CSniper_AWP" || cls == "CSniper_Scout" ||
+           cls == "CSniperRifle_AWP" || cls == "CSniperRifle_Scout";
 }
 
-// 100% server-legal weapon cycle optimizer (Instant Empty Reload + Fast-Melee / Bolt-Sniper Q-Q)
+// 100% server-legal weapon cycle optimizer (Instant Empty Reload + Reload-Finish Q-Q + Fast-Melee / Bolt-Sniper Q-Q)
 struct FastCycleState {
     bool qq_active = false;
     int32_t qq_partner_idx = 0;
@@ -49,6 +52,9 @@ struct FastCycleState {
 
     uintptr_t tracked_wep = 0;
     float cancel_cooldown_until = 0.0f;
+    int empty_reload_ticks = 0;
+    int32_t prev_clip1 = -1;
+    uint8_t prev_in_reload = 0;
 
     float last_melee_next_atk = 0.0f;
     float melee_swing_start_time = 0.0f;
@@ -66,6 +72,9 @@ struct FastCycleState {
         qq_ticks_left = 0;
         tracked_wep = 0;
         cancel_cooldown_until = 0.0f;
+        empty_reload_ticks = 0;
+        prev_clip1 = -1;
+        prev_in_reload = 0;
         last_melee_next_atk = 0.0f;
         melee_swing_start_time = 0.0f;
         melee_swing_pending_qq = false;
@@ -125,30 +134,54 @@ bool start_qq_switch(CUserCmd* cmd, uintptr_t lp, uint32_t h_active, float serve
 
 // Returns true if this tick initiates a Q-Q switch (caller should pause firing for 1-2 ticks)
 bool step_fast_cycle(CUserCmd* cmd, uintptr_t lp, uint32_t h_wep, uintptr_t wep,
-                     const std::string& wcls, bool melee,
-                     int32_t clip1, uint8_t in_reload, float next_atk,
+                     const std::string& wcls, bool melee, bool reloads_singly,
+                     int32_t clip1, uint8_t in_reload, float next_atk, float lp_next_atk,
                      float server_time) noexcept {
-    // Do not interfere if user manually picked a weapon this tick
-    if (cmd->weaponselect != 0) {
+    // Do not interfere if user manually picked a weapon or during an accelerated extra tick
+    if (cmd->weaponselect != 0 || speed::is_in_extra_tick()) {
         return false;
     }
 
     if (wep != g_cycle.tracked_wep) {
         g_cycle.tracked_wep = wep;
+        g_cycle.empty_reload_ticks = 0;
+        g_cycle.prev_clip1 = clip1;
+        g_cycle.prev_in_reload = in_reload;
         g_cycle.last_melee_next_atk = next_atk;
         g_cycle.melee_swing_pending_qq = false;
         g_cycle.last_bolt_next_atk = next_atk;
         g_cycle.bolt_pending_qq = false;
     }
 
-    // 1. Instant Auto-Reload on 0 clip (skips 0.15s dry-fire lockout in C_TerrorGun::PrimaryAttack 0x1030C64A)
+    // 1. Instant Auto-Reload on 0 clip (skips 0.15s dry-fire lockout; stops after 4 ticks if reserve is empty)
     if (!melee && g_cfg.aim.auto_reload_instant && clip1 == 0 && in_reload == 0) {
-        cmd->buttons &= ~kInAttack;
-        cmd->buttons |= kInReload;
+        if (g_cycle.empty_reload_ticks < 4) {
+            cmd->buttons &= ~kInAttack;
+            cmd->buttons |= kInReload;
+            ++g_cycle.empty_reload_ticks;
+        }
+    } else if (clip1 > 0 || in_reload != 0) {
+        g_cycle.empty_reload_ticks = 0;
     }
 
-    // 2. Fast-Melee & Bolt-Action Sniper Q-Q Cycle Cancel (100% server-legal)
     const bool off_cd = (server_time >= g_cycle.cancel_cooldown_until);
+
+    // 2. Reload-Finish Q-Q Cancel: the instant clip1 refills on a magazine-fed gun, Q-Q skips wasted tail animation
+    if (!melee && !reloads_singly && g_cfg.aim.fast_reload_cancel) {
+        const bool just_refilled = (g_cycle.prev_clip1 >= 0) &&
+                                   (g_cycle.prev_in_reload != 0 || g_cycle.prev_clip1 == 0) &&
+                                   (clip1 > g_cycle.prev_clip1) && (clip1 > 0);
+        const float lock_until = std::max(next_atk, lp_next_atk);
+        if (just_refilled && (lock_until - server_time) > 0.16f) {
+            g_cycle.prev_clip1 = clip1;
+            g_cycle.prev_in_reload = in_reload;
+            if (start_qq_switch(cmd, lp, h_wep, server_time)) return true;
+        }
+    }
+    g_cycle.prev_clip1 = clip1;
+    g_cycle.prev_in_reload = in_reload;
+
+    // 3. Fast-Melee & Bolt-Action Sniper Q-Q Cycle Cancel (100% server-legal)
     if (g_cfg.aim.fast_melee_qq && off_cd) {
         if (melee && wcls == "CTerrorMeleeWeapon") {
             if (next_atk > g_cycle.last_melee_next_atk + 0.20f && (next_atk - server_time) > 0.55f) {
@@ -222,13 +255,12 @@ struct CandidateTarget {
 bool run_melee_aimbot(CUserCmd* cmd, uintptr_t lp, const Vec3& eye_pos, const Vec3& ref_view,
                       const std::vector<CandidateTarget>& candidates, bool can_fire,
                       bool user_attack_held, bool* send_packet) noexcept {
-    constexpr float kMeleeReach = 74.0f;
+    constexpr float kMeleeHitboxReach = 78.0f;
     const CandidateTarget* best = nullptr;
     Vec3 best_pt{};
     Vec3 best_ang{};
 
     for (const auto& c : candidates) {
-        if (c.dist > kMeleeReach) continue;
         if (c.is_boomer && g_cfg.aim.avoid_close_boomer) continue;
 
         Vec3 pt = {c.origin.x, c.origin.y, c.origin.z + (c.tier == 3 ? 46.0f : 44.0f)};
@@ -239,6 +271,9 @@ bool run_melee_aimbot(CUserCmd* cmd, uintptr_t lp, const Vec3& eye_pos, const Ve
             hitbox::collect_hitbox_points(c.ent, c.origin, eye_pos, bones, n_bones, 2, true, false, 0.5f, pts, false);
             if (!pts.empty()) pt = pts[0].point;
         }
+        // Measure true eye-to-hitbox distance (fixes skipping targets standing directly in front where eye->feet > 74u)
+        if (eye_pos.dist_to(pt) > kMeleeHitboxReach) continue;
+
         const Vec3 ang = clamp_angles(vector_angles(pt - eye_pos));
         if (angle_fov(ref_view, ang) > g_cfg.aim.fov) continue;
 
@@ -273,6 +308,9 @@ bool run_melee_aimbot(CUserCmd* cmd, uintptr_t lp, const Vec3& eye_pos, const Ve
 
     if (g_cfg.aim.auto_fire && can_fire) {
         cmd->buttons |= kInAttack;
+    }
+    if ((cmd->buttons & kInAttack) != 0 && can_fire) {
+        fx::on_bullet_fired(eye_pos, best_pt, best->ent, false, true);
     }
 
     cmd->viewangles = best_ang;
@@ -363,9 +401,9 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     const float next_atk = read_mem<float>(wep + l4d2::netvars::CTerrorGun::m_flNextPrimaryAttack);
     const float lp_next_atk = read_mem<float>(lp + l4d2::netvars::CTerrorPlayer::m_flNextAttack);
 
-    // Run 100% server-legal Instant Reload / Fast-Melee & Bolt-Sniper Q-Q cycle state machine
-    if (step_fast_cycle(cmd, lp, h_wep, wep, wcls, melee,
-                        clip1, in_reload, next_atk, server_time)) {
+    // Run 100% server-legal Instant Reload / Reload-Finish Q-Q / Fast-Melee & Bolt-Sniper Q-Q state machine
+    if (step_fast_cycle(cmd, lp, h_wep, wep, wcls, melee, reloads_singly,
+                        clip1, in_reload, next_atk, lp_next_atk, server_time)) {
         antiaim::on_create_move(cmd, lp, false, send_packet);
         return g_cfg.aa.enabled;
     }
@@ -379,13 +417,20 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
         g_cfg.aim.shotgun_interrupt_reload && reloads_singly && (in_reload != 0) &&
         (clip1 > 0) && (server_time + 1e-4f >= next_reload_cancel);
 
-    const bool can_fire = (clip1 > 0) && (
+    const bool in_speed_extra = speed::is_in_extra_tick();
+    const bool semi_pistol = !melee && is_semi_auto_pistol(wcls);
+
+    bool can_fire = (clip1 > 0) && (
         ((in_reload == 0) && (server_time + 1e-4f >= next_atk) && (server_time + 1e-4f >= lp_next_atk)) ||
         shotgun_can_interrupt
     );
+    // During accelerated multi-tick speedhack frames, pulse semi-auto pistols on even ticks for rising-edge firing
+    if (in_speed_extra && semi_pistol && (speed::step_index() & 1) != 0) {
+        can_fire = false;
+    }
 
     const bool user_attack_held = (cmd->buttons & kInAttack) != 0;
-    if (!melee && g_cfg.aim.auto_pistol && is_semi_auto_pistol(wcls) && user_attack_held && !can_fire) {
+    if (!melee && g_cfg.aim.auto_pistol && semi_pistol && user_attack_held && !can_fire) {
         cmd->buttons &= ~kInAttack;
     }
 
@@ -402,7 +447,7 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     highest_idx = std::clamp(highest_idx, 1, 4095);
     const auto* ent_arr = reinterpret_cast<const CEntInfo32*>(g_sdk.cli_base + l4d2::rvas::dwEntPtrArray);
 
-    const float max_range = melee ? 90.0f : std::min(g_cfg.aim.max_dist, ballistics.range);
+    const float max_range = melee ? 130.0f : std::min(g_cfg.aim.max_dist, ballistics.range);
     std::vector<CandidateTarget> candidates;
     candidates.reserve(48);
 
@@ -423,9 +468,9 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
             cls == "Spitter" || cls == "Jockey" || cls == "Charger" || cls == "Tank") {
             if (read_mem<uint8_t>(ent + l4d2::netvars::CTerrorPlayer::m_lifeState) != 0) continue;
             if (read_mem<int32_t>(ent + l4d2::netvars::CTerrorPlayer::m_iHealth) <= 0) continue;
+            if (read_mem<uint8_t>(ent + l4d2::netvars::CTerrorPlayer::m_isGhost) != 0) continue;
             if ((cls == "CTerrorPlayer" || cls == "SurvivorBot")) {
                 if (read_mem<int32_t>(ent + l4d2::netvars::CTerrorPlayer::m_iTeamNum) != 3) continue;
-                if (read_mem<uint8_t>(ent + l4d2::netvars::CTerrorPlayer::m_isGhost) != 0) continue;
             }
             const int32_t zc = read_mem<int32_t>(ent + l4d2::netvars::CTerrorPlayer::m_zombieClass);
             const bool is_tank = (zc == 8 || cls == "Tank");
@@ -504,6 +549,7 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     Vec3 best_pt{};
     Vec3 best_ang{};
     float best_hb_radius = 6.0f;
+    int best_hitgroup = 0;
     hitbox::ShotEval best_eval{};
 
     for (int i = 0; i < max_eval; ++i) {
@@ -558,6 +604,7 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
             best_pt = pt;
             best_ang = ang;
             best_hb_radius = hp.approx_radius;
+            best_hitgroup = hp.hitgroup;
             best_eval = eval;
 
             if (want_debug) {
@@ -576,6 +623,27 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     }
 
     if (!found) {
+        // Record 3D tracer for manual shots (even without a Ragebot-locked target)
+        if (user_attack_held && can_fire && g_cfg.fx.bullet_tracers) {
+            Vec3 fwd{}, right{}, up{};
+            angle_vectors(cmd->viewangles, fwd, right, up);
+            const Vec3 muzzle = eye_pos + right * 4.5f - up * 3.5f + fwd * 8.0f;
+            Vec3 end_pt = eye_pos + fwd * std::min(ballistics.range, 2800.0f);
+            uintptr_t hit_ent = 0;
+            if (g_sdk.engine_trace && g_sdk.trace_ray) {
+                Ray_t ray;
+                ray.init_ray(eye_pos, end_pt);
+                LocalSkipFilter filter(reinterpret_cast<void*>(lp));
+                SimpleTraceResult tr;
+                g_sdk.trace_ray(g_sdk.engine_trace, ray, kMaskShot, &filter, tr.raw);
+                if (tr.fraction() < 1.0f) {
+                    end_pt = tr.endpos();
+                    hit_ent = tr.hit_entity();
+                }
+            }
+            fx::on_bullet_fired(muzzle, end_pt, hit_ent, false, false);
+        }
+
         // Standalone No-Spread & No-Recoil when manually firing (e.g. shooting walls/props/without locked enemy)
         if (user_attack_held && (clip1 > 0) && (in_reload == 0) &&
             (g_cfg.aim.no_spread || g_cfg.aim.no_recoil)) {
@@ -625,7 +693,7 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
             cmd->buttons |= kInAttack;
             should_aim = true;
             will_fire_now = true;
-        } else if (is_semi_auto_pistol(wcls)) {
+        } else if (semi_pistol) {
             cmd->buttons &= ~kInAttack;
         }
     } else if (g_cfg.aim.on_fire_only) {
@@ -641,13 +709,20 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
         return g_cfg.aa.enabled;
     }
 
-    // 5. Align Source LagComp tick_count to target simulation time + lerp
-    if (g_cfg.aim.lagcomp_align && will_fire_now && best_ct.sim_time > 0.0f && tick_interval > 0.001f) {
+    // 5. Align Source LagComp tick_count to target simulation time + lerp (skip on speedhack extra ticks)
+    if (g_cfg.aim.lagcomp_align && !in_speed_extra && will_fire_now && best_ct.sim_time > 0.0f && tick_interval > 0.001f) {
         const float lerp = g_sdk.get_lerp_time();
         const int32_t target_tick = static_cast<int32_t>(std::lround((best_ct.sim_time + lerp) / tick_interval));
         if (std::abs(target_tick - cmd->tick_count) <= 12) {
             cmd->tick_count = target_tick;
         }
+    }
+
+    if (will_fire_now) {
+        Vec3 fwd{}, right{}, up{};
+        angle_vectors(best_ang, fwd, right, up);
+        const Vec3 muzzle = eye_pos + right * 4.0f - up * 3.0f + fwd * 6.0f;
+        fx::on_bullet_fired(muzzle, best_pt, best_ct.ent, best_hitgroup == 1, false);
     }
 
     // 6. Exact L4D2 Spread + Shotgun Cluster + Recoil compensation

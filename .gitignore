@@ -13,6 +13,7 @@ release/
 # Local runtime configs & personal notes
 configs/
 Agent-*.md
+somewords.txt
 .env
 .env.*
 

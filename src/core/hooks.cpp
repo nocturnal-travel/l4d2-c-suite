@@ -17,8 +17,10 @@
 #include "../features/aimbot.hpp"
 #include "../features/antiaim.hpp"
 #include "../features/esp.hpp"
+#include "../features/fx.hpp"
 #include "../features/movement.hpp"
 #include "../features/radar.hpp"
+#include "../features/speed.hpp"
 #include "../features/world.hpp"
 #include "../ui/menu.hpp"
 #include "config.hpp"
@@ -36,6 +38,9 @@ using CreateMoveFn = bool(__thiscall*)(void*, float, CUserCmd*);
 using OverrideViewFn = void(__thiscall*)(void*, CViewSetup32*);
 using FrameStageNotifyFn = void(__thiscall*)(void*, int32_t);
 using LockCursorFn = void(__thiscall*)(void*);
+// Verified live on L4D2 engine.dll IEngineSoundClient003 & IEngineSoundServer003 slot[5] (ret 0x38 = 14 stack args)
+using EmitSoundFn = void(__thiscall*)(void*, void*, int, int, const char*, float, int, int, int,
+                                      const Vec3*, const Vec3*, void*, bool, float, int);
 
 struct VmtPatch {
     uintptr_t* vtable = nullptr;
@@ -43,7 +48,7 @@ struct VmtPatch {
     uintptr_t orig = 0;
 };
 
-std::array<VmtPatch, 14> g_patches{};
+std::array<VmtPatch, 18> g_patches{};
 int g_patch_cnt = 0;
 
 EndSceneFn g_orig_end_scene = nullptr;
@@ -53,7 +58,15 @@ CreateMoveFn g_orig_create_move = nullptr;
 OverrideViewFn g_orig_override_view = nullptr;
 FrameStageNotifyFn g_orig_fsn = nullptr;
 LockCursorFn g_orig_lock_cursor = nullptr;
+EmitSoundFn g_orig_emit_sound_client = nullptr;
+EmitSoundFn g_orig_emit_sound_server = nullptr;
 WNDPROC g_orig_wndproc = nullptr;
+
+speed::ClMoveFn g_orig_cl_move = nullptr;
+uint8_t* g_cl_move_trampoline = nullptr;
+uintptr_t g_cl_move_target = 0;
+uint8_t g_cl_move_orig_bytes[l4d2_ext::kClMovePrologueLen]{};
+bool g_cl_move_patched = false;
 
 IDirect3DDevice9* g_bound_device = nullptr;
 bool g_imgui_ready = false;
@@ -252,6 +265,135 @@ void __thiscall hk_lock_cursor(void* ecx) {
     if (g_orig_lock_cursor) g_orig_lock_cursor(ecx);
 }
 
+bool should_mute_emitted_sound(int iEntIndex, const char* pSample) noexcept {
+    if (g_cfg.unload_requested.load(std::memory_order_relaxed) || !g_cfg.fx.mute_gunshots) {
+        return false;
+    }
+    if (!fx::is_gunshot_sample(pSample)) {
+        return false;
+    }
+    if (!g_cfg.fx.mute_local_only) {
+        return true;
+    }
+    const uintptr_t cs_raw = read_mem<uintptr_t>(g_sdk.eng_base + l4d2::rvas::dwClientStateSlot0Ptr);
+    if (!is_plausible_ptr(cs_raw)) return false;
+    const uintptr_t cs = cs_raw + l4d2::engine_offsets::ClientState_Add;
+    const int32_t local_idx = read_mem<int32_t>(cs + l4d2::engine_offsets::ClientState_PlayerSlot) + 1;
+    return (iEntIndex == local_idx || iEntIndex <= 0);
+}
+
+void __thiscall hk_emit_sound_client(void* ecx, void* filter, int iEntIndex, int iChannel,
+                                     const char* pSample, float flVolume, int iSoundlevel,
+                                     int iFlags, int iPitch, const Vec3* pOrigin,
+                                     const Vec3* pDirection, void* pUtlVecOrigins,
+                                     bool bUpdatePositions, float soundtime, int speakerentity) {
+    if (should_mute_emitted_sound(iEntIndex, pSample)) {
+        return;
+    }
+    if (g_orig_emit_sound_client) {
+        g_orig_emit_sound_client(ecx, filter, iEntIndex, iChannel, pSample, flVolume, iSoundlevel,
+                                 iFlags, iPitch, pOrigin, pDirection, pUtlVecOrigins,
+                                 bUpdatePositions, soundtime, speakerentity);
+    }
+}
+
+void __thiscall hk_emit_sound_server(void* ecx, void* filter, int iEntIndex, int iChannel,
+                                     const char* pSample, float flVolume, int iSoundlevel,
+                                     int iFlags, int iPitch, const Vec3* pOrigin,
+                                     const Vec3* pDirection, void* pUtlVecOrigins,
+                                     bool bUpdatePositions, float soundtime, int speakerentity) {
+    if (should_mute_emitted_sound(iEntIndex, pSample)) {
+        return;
+    }
+    if (g_orig_emit_sound_server) {
+        g_orig_emit_sound_server(ecx, filter, iEntIndex, iChannel, pSample, flVolume, iSoundlevel,
+                                 iFlags, iPitch, pOrigin, pDirection, pUtlVecOrigins,
+                                 bUpdatePositions, soundtime, speakerentity);
+    }
+}
+
+void __cdecl hk_cl_move(float accumulated_extra_samples, bool bFinalTick) {
+    speed::on_cl_move(g_orig_cl_move, accumulated_extra_samples, bFinalTick);
+}
+
+bool install_cl_move_hook() noexcept {
+    if (g_sdk.cl_move_addr == 0) {
+        g_cfg.stats.cl_move_hooked = false;
+        return false;
+    }
+
+    auto* target = reinterpret_cast<uint8_t*>(g_sdk.cl_move_addr);
+    constexpr size_t kLen = l4d2_ext::kClMovePrologueLen; // 9 bytes, verified zero relative operands
+    static constexpr uint8_t kExpected[kLen] = {
+        0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x9C, 0x00, 0x00, 0x00
+    };
+    if (std::memcmp(target, kExpected, kLen) != 0) {
+        g_cfg.log("[!] CL_Move bytes mismatch at hook install; skipping hook");
+        g_cfg.stats.cl_move_hooked = false;
+        return false;
+    }
+
+    auto* tramp = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) {
+        g_cfg.log("[!] VirtualAlloc failed for CL_Move trampoline");
+        g_cfg.stats.cl_move_hooked = false;
+        return false;
+    }
+
+    std::memcpy(g_cl_move_orig_bytes, target, kLen);
+    std::memcpy(tramp, g_cl_move_orig_bytes, kLen);
+    tramp[kLen] = 0xE9; // JMP rel32 back to CL_Move + 9
+    const int32_t back_rel = static_cast<int32_t>(
+        (g_sdk.cl_move_addr + kLen) - (reinterpret_cast<uintptr_t>(tramp) + kLen + 5u));
+    std::memcpy(tramp + kLen + 1u, &back_rel, sizeof(back_rel));
+    FlushInstructionCache(GetCurrentProcess(), tramp, kLen + 5u);
+
+    g_cl_move_trampoline = tramp;
+    g_orig_cl_move = reinterpret_cast<speed::ClMoveFn>(tramp);
+    g_cl_move_target = g_sdk.cl_move_addr;
+
+    DWORD old_prot = 0;
+    if (!VirtualProtect(target, kLen, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        g_cl_move_trampoline = nullptr;
+        g_orig_cl_move = nullptr;
+        g_cl_move_target = 0;
+        g_cfg.stats.cl_move_hooked = false;
+        return false;
+    }
+
+    uint8_t patch[kLen]{};
+    patch[0] = 0xE9;
+    const int32_t fwd_rel = static_cast<int32_t>(
+        reinterpret_cast<uintptr_t>(&hk_cl_move) - (g_sdk.cl_move_addr + 5u));
+    std::memcpy(patch + 1u, &fwd_rel, sizeof(fwd_rel));
+    for (size_t i = 5u; i < kLen; ++i) {
+        patch[i] = 0x90; // NOP remaining 4 bytes of sub esp, 0x9C
+    }
+    std::memcpy(target, patch, kLen);
+    VirtualProtect(target, kLen, old_prot, &old_prot);
+    FlushInstructionCache(GetCurrentProcess(), target, kLen);
+
+    g_cl_move_patched = true;
+    g_cfg.stats.cl_move_hooked = true;
+    return true;
+}
+
+void restore_cl_move_bytes() noexcept {
+    if (!g_cl_move_patched || !g_cl_move_target) return;
+    constexpr size_t kLen = l4d2_ext::kClMovePrologueLen;
+    auto* target = reinterpret_cast<uint8_t*>(g_cl_move_target);
+    DWORD old_prot = 0;
+    if (VirtualProtect(target, kLen, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        std::memcpy(target, g_cl_move_orig_bytes, kLen);
+        VirtualProtect(target, kLen, old_prot, &old_prot);
+        FlushInstructionCache(GetCurrentProcess(), target, kLen);
+    }
+    g_cl_move_patched = false;
+    g_cfg.stats.cl_move_hooked = false;
+}
+
 bool __thiscall hk_create_move(void* ecx, float flInputSampleTime, CUserCmd* cmd) {
     // Safety guard: ensure render-time punch/v_angle overrides are never active during simulation
     restore_render_overrides();
@@ -268,6 +410,7 @@ bool __thiscall hk_create_move(void* ecx, float flInputSampleTime, CUserCmd* cmd
     const bool ladder_silent = movement::on_create_move(cmd);
     if (ladder_silent) {
         // Fast-Ladder controls viewangles & move directly while on ladder; do not overwrite with aimbot/AA
+        speed::enforce_send_packet(send_packet);
         return false;
     }
 
@@ -281,6 +424,9 @@ bool __thiscall hk_create_move(void* ecx, float flInputSampleTime, CUserCmd* cmd
     if (silent_aim || std::fabs(normalize_deg(cmd->viewangles.y - cam_yaw)) > 1e-3f) {
         antiaim::fix_movement(cmd, cam_yaw, desired_fwd, desired_side);
     }
+
+    // 4. Authoritative command batching during speedhack CL_Move loops
+    speed::enforce_send_packet(send_packet);
     return silent_aim ? false : ret;
 }
 
@@ -462,6 +608,9 @@ HRESULT APIENTRY hk_end_scene(IDirect3DDevice9* dev) {
             esp::render(bg_dl, g_world_snap, io.DisplaySize.x, io.DisplaySize.y);
             aimbot::render_overlay(bg_dl, g_world_snap.has_view_matrix ? &g_world_snap.view_matrix : nullptr,
                                    io.DisplaySize.x, io.DisplaySize.y);
+            fx::update_and_render(bg_dl, g_world_snap.has_view_matrix ? &g_world_snap.view_matrix : nullptr,
+                                  g_world_snap.local_origin, g_world_snap.local_yaw,
+                                  g_world_snap.in_game, io.DisplaySize.x, io.DisplaySize.y);
             radar::render(g_world_snap);
             ui::render_watermark(g_fps);
             ui::render_menu();
@@ -516,6 +665,25 @@ bool install() {
         g_orig_lock_cursor = reinterpret_cast<LockCursorFn>(old_lc);
     }
 
+    bool sound_ok = false;
+    if (g_sdk.sound_client_vtable) {
+        uintptr_t old_sc = 0;
+        if (patch_slot(g_sdk.sound_client_vtable, l4d2_ext::kEngineSoundEmitSound,
+                       reinterpret_cast<uintptr_t>(&hk_emit_sound_client), &old_sc)) {
+            g_orig_emit_sound_client = reinterpret_cast<EmitSoundFn>(old_sc);
+            sound_ok = true;
+        }
+    }
+    if (g_sdk.sound_server_vtable && g_sdk.sound_server_vtable != g_sdk.sound_client_vtable) {
+        uintptr_t old_ss = 0;
+        if (patch_slot(g_sdk.sound_server_vtable, l4d2_ext::kEngineSoundEmitSound,
+                       reinterpret_cast<uintptr_t>(&hk_emit_sound_server), &old_ss)) {
+            g_orig_emit_sound_server = reinterpret_cast<EmitSoundFn>(old_ss);
+            sound_ok = true;
+        }
+    }
+    g_cfg.stats.sound_hooked = sound_ok;
+
     uintptr_t old_reset = 0, old_present = 0, old_end = 0;
     patch_slot(g_sdk.d3d_vtable, 16, reinterpret_cast<uintptr_t>(&hk_reset), &old_reset);
     patch_slot(g_sdk.d3d_vtable, 17, reinterpret_cast<uintptr_t>(&hk_present), &old_present);
@@ -524,23 +692,30 @@ bool install() {
     g_orig_present = reinterpret_cast<PresentFn>(old_present);
     g_orig_end_scene = reinterpret_cast<EndSceneFn>(old_end);
 
-    g_cfg.log("[+] Hooks installed: CreateMove=%p, OverrideView=%p, FSN=%p, Present=%p, EndScene=%p",
+    install_cl_move_hook();
+
+    g_cfg.log("[+] Hooks installed: CreateMove=%p, OverrideView=%p, FSN=%p, Present=%p, EndScene=%p, CL_Move=%p",
               reinterpret_cast<void*>(g_orig_create_move),
               reinterpret_cast<void*>(g_orig_override_view),
               reinterpret_cast<void*>(g_orig_fsn),
               reinterpret_cast<void*>(g_orig_present),
-              reinterpret_cast<void*>(g_orig_end_scene));
+              reinterpret_cast<void*>(g_orig_end_scene),
+              reinterpret_cast<void*>(g_cl_move_target));
     return true;
 }
 
 void uninstall() {
     g_cfg.unload_requested.store(true);
+    speed::reset();
+    fx::shutdown();
     g_cfg.ui.menu_open = false;
     g_cfg.aa.thirdperson = false;
     restore_render_overrides();
     sync_visual_convars(true);
     antiaim::update_thirdperson(false);
     Sleep(80);
+
+    restore_cl_move_bytes();
 
     if (g_orig_wndproc && g_sdk.game_hwnd) {
         SetWindowLongPtrW(g_sdk.game_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_orig_wndproc));
@@ -560,6 +735,12 @@ void uninstall() {
     g_patch_cnt = 0;
 
     Sleep(60);
+    if (g_cl_move_trampoline) {
+        VirtualFree(g_cl_move_trampoline, 0, MEM_RELEASE);
+        g_cl_move_trampoline = nullptr;
+        g_orig_cl_move = nullptr;
+        g_cl_move_target = 0;
+    }
     if (g_imgui_ready) {
         ImGui_ImplDX9_Shutdown();
         ImGui_ImplWin32_Shutdown();

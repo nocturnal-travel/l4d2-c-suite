@@ -54,6 +54,7 @@ struct AimbotConfig {
     bool shotgun_cluster = true;    // Optimize multi-pellet shotgun cluster center
     bool melee_aimbot = true;       // 360° melee auto-lock & auto-swing within reach
     bool auto_reload_instant = true;// Zero-delay IN_RELOAD on 0 clip (skips 0.15s dry-fire lockout)
+    bool fast_reload_cancel = true; // Auto Q-Q cancel tail animation the instant clip refills
     bool shotgun_interrupt_reload = true; // Interrupt shotgun single-shell reload immediately when enemies appear
     bool fast_melee_qq = true;      // Q-Q cancel melee swing & bolt-sniper cycle recovery (~1.6x-2x DPS)
 
@@ -95,12 +96,6 @@ struct AntiAimConfig {
     float thirdperson_dist = 120.0f;
 };
 
-struct DebugOverlayConfig {
-    bool show_hitboxes = false;     // Draw scanned target hitbox 3D boxes
-    bool show_aim_point = true;     // Draw exact locked hitbox point & penetration tag
-    bool show_aa_indicator = true;  // Draw real Anti-Aim yaw compass near crosshair
-};
-
 struct MovementConfig {
     bool bhop_enabled = true;
     bool auto_strafe = true;
@@ -108,8 +103,46 @@ struct MovementConfig {
     bool crouch_bhop = false;       // Optional air-duck (off by default to prevent stair/slope crouch-land slowdown)
     bool fast_ladder = true;        // 45° diagonal ladder climb (~1.414x speed, 100% server-legal)
     bool anti_slow = true;          // Auto-bhop + omni-strafe over hit-slow, <40HP limp, mud/water & heavy carry
+    bool ground_prestrafe = false;  // Off by default; only kicks in on deliberate turns (>2.5 deg/tick)
+    bool fast_stop = true;          // Zero-overshoot counter-strafe brake when releasing WASD on ground
     bool edge_jump = true;
     float strafe_aggressiveness = 1.0f; // Turn authority (1.0 = full 73.33 u/s CS:GO Rage air carving)
+
+    bool speedhack_enabled = true;  // CL_Move multi-tick movement speed multiplier + m_flNextCmdTime clear
+    bool speedhack_always_on = false;
+    int speedhack_key = 0;          // 0: Left Shift, 1: Mouse4, 2: CapsLock, 3: Left Alt, 4: V
+    float speedhack_factor = 3.0f;  // 1.05 .. 8.00x (supports subtle closet multipliers)
+
+    bool airstuck_enabled = false;  // Hold key to freeze mid-air
+    bool airstuck_air_only = true;
+    int airstuck_key = 4;           // Default 'V'
+};
+
+struct DebugOverlayConfig {
+    bool show_hitboxes = false;     // Draw scanned target hitbox 3D boxes
+    bool show_aim_point = true;     // Draw exact locked hitbox point & penetration tag
+    bool show_aa_indicator = true;  // Draw real Anti-Aim yaw compass near crosshair
+};
+
+struct FxConfig {
+    bool sound_enabled = true;      // Procedural in-memory WAV kill audio
+    int sound_style = 0;            // 0: Skeet Metallic, 1: Valorant Crystal, 2: Retro Arcade, 3: Heavy Bass
+    bool combo_pitch = true;        // Ascending pentatonic pitch on kill streaks
+    float sound_volume = 0.72f;     // 0.10 .. 1.00
+    bool mute_gunshots = false;     // Mute weapon gunfire via IEngineSound::EmitSound VMT hook
+    bool mute_local_only = false;   // When mute_gunshots is on, only mute local player's own shots
+
+    bool bullet_tracers = true;     // 3D glowing neon bullet tracers
+    bool kill_shockwave = true;     // 3D expanding shockwave rings + spark burst on kill
+    bool kill_tags = true;          // Floating 3D kill/headshot tags
+    bool hitmarker = true;          // Animated crosshair hitmarker X
+    bool kill_edge_glow = true;     // Subtle translucent border pulse on kill
+    bool kill_banner = true;        // Combo streak pill & upper-right killfeed
+    bool offscreen_arrows = true;   // Directional threat chevrons for off-screen Specials/Tank/Witch
+    bool rainbow_mode = false;      // RGB cycling for tracers & kill FX
+
+    float col_tracer[4] = {0.22f, 0.78f, 1.00f, 0.95f};
+    float col_kill[4]   = {0.25f, 0.95f, 0.65f, 0.95f};
 };
 
 struct RadarConfig {
@@ -164,6 +197,13 @@ struct TelemetryState {
     int debug_hb_count = 0;
     std::array<DebugHitboxSnap, 24> debug_hbs{};
 
+    bool speedhack_active = false;
+    bool airstuck_active = false;
+    float active_speed_factor = 1.0f;
+    bool cl_move_hooked = false;
+    bool sound_hooked = false;
+    uint32_t cl_move_addr = 0;
+
     uint32_t cli_base = 0;
     uint32_t eng_base = 0;
     uint32_t cm_vtable = 0;
@@ -177,6 +217,7 @@ public:
     AimbotConfig aim;
     AntiAimConfig aa;
     DebugOverlayConfig dbg;
+    FxConfig fx;
     MovementConfig move;
     RadarConfig radar;
     UiConfig ui;
@@ -201,6 +242,7 @@ public:
         aim.shotgun_cluster = true;
         aim.melee_aimbot = true;
         aim.auto_reload_instant = true;
+        aim.fast_reload_cancel = true;
         aim.shotgun_interrupt_reload = true;
         aim.fast_melee_qq = true;
         aim.force_setup_bones = true;
@@ -227,6 +269,9 @@ public:
         aa.pitch_mode = 1;
         aa.yaw_mode = 1;
         aa.spin_speed = 37.0f;
+        move.speedhack_enabled = true;
+        move.ground_prestrafe = false;
+        move.fast_stop = true;
         log("[+] Applied Rage Spinbot preset");
     }
 
@@ -267,6 +312,10 @@ public:
 
         aa.enabled = false;
         aa.thirdperson = false;
+        aim.fast_reload_cancel = false;
+        move.ground_prestrafe = false;
+        move.speedhack_enabled = false;
+        move.speedhack_always_on = false;
         log("[+] Applied Legit preset");
     }
 
@@ -337,6 +386,7 @@ public:
           << "aim.shotgun_cluster=" << aim.shotgun_cluster << "\n"
           << "aim.melee_aimbot=" << aim.melee_aimbot << "\n"
           << "aim.auto_reload_instant=" << aim.auto_reload_instant << "\n"
+          << "aim.fast_reload_cancel=" << aim.fast_reload_cancel << "\n"
           << "aim.shotgun_interrupt=" << aim.shotgun_interrupt_reload << "\n"
           << "aim.fast_melee_qq=" << aim.fast_melee_qq << "\n"
           << "aim.force_setup_bones=" << aim.force_setup_bones << "\n"
@@ -373,14 +423,37 @@ public:
           << "dbg.hitboxes=" << dbg.show_hitboxes << "\n"
           << "dbg.aim_point=" << dbg.show_aim_point << "\n"
           << "dbg.aa_indicator=" << dbg.show_aa_indicator << "\n"
+          << "fx.sound=" << fx.sound_enabled << "\n"
+          << "fx.sound_style=" << fx.sound_style << "\n"
+          << "fx.combo_pitch=" << fx.combo_pitch << "\n"
+          << "fx.sound_vol=" << fx.sound_volume << "\n"
+          << "fx.mute_gunshots=" << fx.mute_gunshots << "\n"
+          << "fx.mute_local_only=" << fx.mute_local_only << "\n"
+          << "fx.tracers=" << fx.bullet_tracers << "\n"
+          << "fx.shockwave=" << fx.kill_shockwave << "\n"
+          << "fx.tags=" << fx.kill_tags << "\n"
+          << "fx.hitmarker=" << fx.hitmarker << "\n"
+          << "fx.edge_glow=" << fx.kill_edge_glow << "\n"
+          << "fx.banner=" << fx.kill_banner << "\n"
+          << "fx.arrows=" << fx.offscreen_arrows << "\n"
+          << "fx.rainbow=" << fx.rainbow_mode << "\n"
           << "move.bhop=" << move.bhop_enabled << "\n"
           << "move.strafe=" << move.auto_strafe << "\n"
           << "move.strafe_mode=" << move.strafe_mode << "\n"
           << "move.crouch_bhop=" << move.crouch_bhop << "\n"
           << "move.fast_ladder=" << move.fast_ladder << "\n"
           << "move.anti_slow=" << move.anti_slow << "\n"
+          << "move.ground_prestrafe=" << move.ground_prestrafe << "\n"
+          << "move.fast_stop=" << move.fast_stop << "\n"
           << "move.edgejump=" << move.edge_jump << "\n"
           << "move.strafe_aggr=" << move.strafe_aggressiveness << "\n"
+          << "move.speedhack=" << move.speedhack_enabled << "\n"
+          << "move.speedhack_always=" << move.speedhack_always_on << "\n"
+          << "move.speedhack_key=" << move.speedhack_key << "\n"
+          << "move.speedhack_factor=" << move.speedhack_factor << "\n"
+          << "move.airstuck=" << move.airstuck_enabled << "\n"
+          << "move.airstuck_air=" << move.airstuck_air_only << "\n"
+          << "move.airstuck_key=" << move.airstuck_key << "\n"
           << "radar.enabled=" << radar.enabled << "\n"
           << "radar.size=" << radar.size_px << "\n"
           << "radar.range=" << radar.range_units << "\n"
@@ -435,6 +508,7 @@ public:
             else if (k == "aim.shotgun_cluster") aim.shotgun_cluster = as_b();
             else if (k == "aim.melee_aimbot") aim.melee_aimbot = as_b();
             else if (k == "aim.auto_reload_instant") aim.auto_reload_instant = as_b();
+            else if (k == "aim.fast_reload_cancel") aim.fast_reload_cancel = as_b();
             else if (k == "aim.shotgun_interrupt") aim.shotgun_interrupt_reload = as_b();
             else if (k == "aim.fast_melee_qq") aim.fast_melee_qq = as_b();
             else if (k == "aim.force_setup_bones") aim.force_setup_bones = as_b();
@@ -471,14 +545,37 @@ public:
             else if (k == "dbg.hitboxes") dbg.show_hitboxes = as_b();
             else if (k == "dbg.aim_point") dbg.show_aim_point = as_b();
             else if (k == "dbg.aa_indicator") dbg.show_aa_indicator = as_b();
+            else if (k == "fx.sound") fx.sound_enabled = as_b();
+            else if (k == "fx.sound_style") fx.sound_style = as_i();
+            else if (k == "fx.combo_pitch") fx.combo_pitch = as_b();
+            else if (k == "fx.sound_vol") fx.sound_volume = as_f();
+            else if (k == "fx.mute_gunshots") fx.mute_gunshots = as_b();
+            else if (k == "fx.mute_local_only") fx.mute_local_only = as_b();
+            else if (k == "fx.tracers") fx.bullet_tracers = as_b();
+            else if (k == "fx.shockwave") fx.kill_shockwave = as_b();
+            else if (k == "fx.tags") fx.kill_tags = as_b();
+            else if (k == "fx.hitmarker") fx.hitmarker = as_b();
+            else if (k == "fx.edge_glow") fx.kill_edge_glow = as_b();
+            else if (k == "fx.banner") fx.kill_banner = as_b();
+            else if (k == "fx.arrows") fx.offscreen_arrows = as_b();
+            else if (k == "fx.rainbow") fx.rainbow_mode = as_b();
             else if (k == "move.bhop") move.bhop_enabled = as_b();
             else if (k == "move.strafe") move.auto_strafe = as_b();
             else if (k == "move.strafe_mode") move.strafe_mode = as_i();
             else if (k == "move.crouch_bhop") move.crouch_bhop = as_b();
             else if (k == "move.fast_ladder") move.fast_ladder = as_b();
             else if (k == "move.anti_slow") move.anti_slow = as_b();
+            else if (k == "move.ground_prestrafe") move.ground_prestrafe = as_b();
+            else if (k == "move.fast_stop") move.fast_stop = as_b();
             else if (k == "move.edgejump") move.edge_jump = as_b();
             else if (k == "move.strafe_aggr") move.strafe_aggressiveness = as_f();
+            else if (k == "move.speedhack") move.speedhack_enabled = as_b();
+            else if (k == "move.speedhack_always") move.speedhack_always_on = as_b();
+            else if (k == "move.speedhack_key") move.speedhack_key = as_i();
+            else if (k == "move.speedhack_factor") move.speedhack_factor = as_f();
+            else if (k == "move.airstuck") move.airstuck_enabled = as_b();
+            else if (k == "move.airstuck_air") move.airstuck_air_only = as_b();
+            else if (k == "move.airstuck_key") move.airstuck_key = as_i();
             else if (k == "radar.enabled") radar.enabled = as_b();
             else if (k == "radar.size") radar.size_px = as_f();
             else if (k == "radar.range") radar.range_units = as_f();

@@ -1,6 +1,6 @@
 # L4D2 Suite
 
-Left 4 Dead 2 (32-bit Source Engine / Direct3D 9) 内部研究与娱乐套件，包含 Direct3D 9 ImGui 叠加菜单、ESP 透视、2D 战术雷达、引擎预测、弹道补偿与连跳/全向空中控制模块。
+Left 4 Dead 2 (32-bit Source Engine / Direct3D 9) 内部研究与娱乐套件，包含 Direct3D 9 ImGui 叠加菜单、ESP 透视、2D 战术雷达、引擎预测、弹道补偿与连跳/全向空中控制模块、Speed。
 
 > [!WARNING]
 > **仅限单人离线 / 本地主机测试与逆向学习研究！请务必为游戏添加 `-insecure` 启动项！**
@@ -63,24 +63,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Compiler "C:\msys64\mingw3
 ```
 
 也可以通过环境变量 `MINGW32_GXX` 指定编译器路径。
-
-## 目录结构
-
-```text
-.
-├── build.ps1                 # 32 位 MinGW-w64 一键构建与打包脚本
-├── l4d2_sdk_offsets.hpp      # L4D2 client.dll / engine.dll RVA 与 NetVar 偏移表
-├── docs/
-│   └── preview.jpg           # 游戏内实机效果截图
-├── src/
-│   ├── main.cpp              # DLL 入口与热键线程
-│   ├── injector.cpp          # 32 位 LoadLibraryW 注入器
-│   ├── core/                 # 类型定义、SDK 解析、配置与 DX9/ClientMode/VClient Hook
-│   ├── features/             # 自瞄、预测、散布补偿、穿墙、Anti-Aim、移动、ESP、雷达
-│   └── ui/                   # ImGui 菜单与水印绘制
-└── third_party/
-    └── imgui/                # Dear ImGui v1.91.8 (MIT)
-```
 
 ## 偏移与版本说明
 

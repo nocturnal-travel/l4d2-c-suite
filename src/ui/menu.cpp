@@ -5,6 +5,7 @@
 
 #include "../../third_party/imgui/imgui.h"
 #include "../core/config.hpp"
+#include "../features/fx.hpp"
 
 namespace suite::ui {
 namespace {
@@ -166,6 +167,9 @@ void render_ragebot_page() {
 
         ImGui::Checkbox("Fast Cycle Q-Q", &g_cfg.aim.fast_melee_qq);
         hover_tip("近战挥砍与栓动狙击（AWP/Scout）自动 Q-Q 取消后摇");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Reload Cancel", &g_cfg.aim.fast_reload_cancel);
+        hover_tip("弹夹刚补满瞬间自动 Q-Q 跳过剩余收枪动画");
         end_card();
 
         ImGui::TableNextColumn();
@@ -382,50 +386,191 @@ void render_visuals_page() {
     }
 }
 
-void render_movement_page() {
-    if (ImGui::BeginTable("move_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+void render_fx_page() {
+    if (ImGui::BeginTable("fx_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextColumn();
-        begin_card("card_move_air", "AIR CONTROL", 240.0f);
-        ImGui::Checkbox("Bunnyhop [F7]", &g_cfg.move.bhop_enabled);
-        hover_tip("按住空格完美落地起跳（含起跳帧加速，快捷键 F7）");
-        ImGui::Checkbox("Auto-Strafe [F8]", &g_cfg.move.auto_strafe);
-        hover_tip("CS:GO 级全向解析空中加速与转向（快捷键 F8）");
-        static const char* kStrafeModes[] = {"Mode: Omni-Directional", "Mode: Speed Focus (90°)"};
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::Combo("##strafemode", &g_cfg.move.strafe_mode, kStrafeModes, 2);
-        hover_tip("零掉速全向空中甩尾（按 A/D/S 全程不掉速高速拐弯与满速 U 型掉头）/ 纯 90° 直线加速");
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::SliderFloat("##aggr", &g_cfg.move.strafe_aggressiveness, 0.0f, 1.0f, "Turn Authority  %.2f");
-        hover_tip("零掉速转向力度（1.0 = 60 u/s 满额零掉速高速甩尾，0.0 = 纯 90° 加速）");
-        ImGui::Checkbox("Crouch-Bhop", &g_cfg.move.crouch_bhop);
-        hover_tip("空中自动下蹲抬脚越障（默认关闭，台阶/斜坡建议关闭防掉速）");
+        begin_card("card_fx_vis", "VISUAL EFFECTS", 412.0f);
+        ImGui::Checkbox("3D Bullet Tracers", &g_cfg.fx.bullet_tracers);
+        hover_tip("开火时绘制发光 3D 霓虹激光弹道与命中星芒（自瞄与手动均生效）");
+        ImGui::Checkbox("Kill Shockwave & Sparks", &g_cfg.fx.kill_shockwave);
+        hover_tip("击杀丧尸时在 3D 死亡位置炸出霓虹冲击波环与物理火花粒子（特感/Boss 双环爆发）");
+        ImGui::Checkbox("Floating Kill Tags", &g_cfg.fx.kill_tags);
+        hover_tip("击杀位置升起 3D 霓虹飘字（HEADSHOT! / HUNTER / TANK SLAIN!）");
+        ImGui::Checkbox("Crosshair Hitmarker", &g_cfg.fx.hitmarker);
+        hover_tip("命中/击杀时准星中心弹出动态扩展 X 标记（爆头/特感红金强化）");
+        ImGui::Checkbox("Kill Edge Glow", &g_cfg.fx.kill_edge_glow);
+        hover_tip("击杀瞬间屏幕四周微闪半透明霓虹辉光，不遮挡中心视野");
+        ImGui::Checkbox("Kill Streak & Feed", &g_cfg.fx.kill_banner);
+        hover_tip("准星下方显示连杀横幅（DOUBLE KILL -> GODLIKE!）与右上角击杀播报");
+        ImGui::Checkbox("Off-Screen Threat Arrows", &g_cfg.fx.offscreen_arrows);
+        hover_tip("在准星外圈绘制指向视野外特感/Tank/Witch 的方向预警箭头");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::Checkbox("Rainbow RGB Mode", &g_cfg.fx.rainbow_mode);
+        hover_tip("弹道与击杀特效启用彩虹流光循环配色");
+
+        ImGui::ColorEdit4("Tracer Color", g_cfg.fx.col_tracer, ImGuiColorEditFlags_NoInputs);
+        hover_tip("3D 激光弹道自定义颜色");
+        ImGui::SameLine(145.0f);
+        ImGui::ColorEdit4("Kill FX Color", g_cfg.fx.col_kill, ImGuiColorEditFlags_NoInputs);
+        hover_tip("击杀冲击波与粒子自定义主色");
         end_card();
 
         ImGui::TableNextColumn();
-        begin_card("card_move_util", "UTILITY", 240.0f);
-        ImGui::Checkbox("Anti-Slow", &g_cfg.move.anti_slow);
-        hover_tip("受击减速/红血跛行/泥水/抱油桶时自动连跳+90°空速绕过地面减速");
-        ImGui::Checkbox("Fast-Ladder", &g_cfg.move.fast_ladder);
-        hover_tip("45° 斜角静默极速爬梯（约 1.41× 速度，服务端合法）");
-        ImGui::Checkbox("EdgeJump [F9]", &g_cfg.move.edge_jump);
-        hover_tip("按住左 Alt 在平台边缘精确起跳（快捷键 F9）");
+        begin_card("card_fx_audio", "AUDIO FEEDBACK", 412.0f);
+        ImGui::Checkbox("Enable Kill Sound", &g_cfg.fx.sound_enabled);
+        hover_tip("击杀丧尸时播放内置零延迟合成音效（无需外部音频文件）");
+
+        static const char* kSoundStyles[] = {
+            "Style: Skeet Metallic",
+            "Style: Valorant Crystal",
+            "Style: Retro Arcade",
+            "Style: Heavy Bass"
+        };
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##fx_style", &g_cfg.fx.sound_style, kSoundStyles, 4);
+        hover_tip("选择击杀音效风格（清脆金属 / 瓦罗兰特水晶和弦 / 复古金币 / 重低音冲击）");
+
+        ImGui::Checkbox("Ascending Combo Pitch", &g_cfg.fx.combo_pitch);
+        hover_tip("连杀时按五声音阶逐级升调（连杀越爽音调越高）");
+
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##fx_vol", &g_cfg.fx.sound_volume, 0.10f, 1.00f, "Volume  %.0f%%");
+        hover_tip("击杀音效音量");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::Checkbox("Mute Gunshots", &g_cfg.fx.mute_gunshots);
+        hover_tip("精准屏蔽全部武器开火枪声（保留特感提示音、换弹声与内置击杀音效）");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Local Only", &g_cfg.fx.mute_local_only);
+        hover_tip("勾选后仅屏蔽自己的枪声，保留队友枪声");
+        ImGui::TextColored(kMutedText, "Sound Hook: %s", g_cfg.stats.sound_hooked ? "ACTIVE" : "OFF");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        if (ImGui::Button("Test Kill Sound", ImVec2(126.0f, 28.0f))) {
+            fx::play_preview_sound(false);
+        }
+        hover_tip("立刻试听当前风格的普通击杀音效");
+        ImGui::SameLine(0.0f, 8.0f);
+        if (ImGui::Button("Test Boss / HS", ImVec2(-1.0f, 28.0f))) {
+            fx::play_preview_sound(true);
+        }
+        hover_tip("立刻试听爆头 / 特感 / Boss 终结和弦音效");
+
+        ImGui::Spacing();
+        ImGui::TextWrapped("Built-in 44.1kHz PCM synthesizer (0 external files). Pair Mute Gunshots with Kill Sound for ultra-clean audio feedback.");
         end_card();
 
         ImGui::EndTable();
     }
+}
 
-    ImGui::Spacing();
-    begin_card("card_move_meter", "SPEED TELEMETRY", 92.0f);
-    const float spd = g_cfg.stats.speed_2d;
-    char spd_buf[64]{};
-    std::snprintf(spd_buf, sizeof(spd_buf), "%.1f u/s   (Peak %.1f u/s)", spd, g_cfg.stats.peak_speed_2d);
-    ImGui::ProgressBar(std::clamp(spd / 550.0f, 0.0f, 1.0f), ImVec2(-106.0f, 22.0f), spd_buf);
-    ImGui::SameLine(0.0f, 8.0f);
-    if (ImGui::Button("Reset Peak", ImVec2(98.0f, 22.0f))) {
-        g_cfg.stats.peak_speed_2d = 0.0f;
+void render_movement_page() {
+    static const char* kHotkeys[] = {
+        "Key: Left Shift", "Key: Mouse4", "Key: CapsLock", "Key: Left Alt", "Key: V"
+    };
+
+    if (ImGui::BeginTable("move_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        begin_card("card_move_air", "AIR CONTROL", 214.0f);
+        ImGui::Checkbox("Bunnyhop [F7]", &g_cfg.move.bhop_enabled);
+        hover_tip("按住空格完美落地起跳（含起跳帧加速，快捷键 F7）");
+        ImGui::Checkbox("Auto-Strafe [F8]", &g_cfg.move.auto_strafe);
+        hover_tip("全向解析空中加速与转向（仅跳跃/腾空连跳时生效，不影响直走，快捷键 F8）");
+        static const char* kStrafeModes[] = {"Mode: Omni-Directional", "Mode: Speed Focus (90°)"};
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::Combo("##strafemode", &g_cfg.move.strafe_mode, kStrafeModes, 2);
+        hover_tip("零掉速全向空中甩尾 / 纯 90° 直线加速");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##aggr", &g_cfg.move.strafe_aggressiveness, 0.0f, 1.0f, "Turn Authority  %.2f");
+        hover_tip("零掉速转向力度（1.0 = 满额高速甩尾，0.0 = 纯 90° 加速）");
+        ImGui::Checkbox("Crouch-Bhop", &g_cfg.move.crouch_bhop);
+        hover_tip("空中自动下蹲抬脚越障（默认关闭，台阶/斜坡建议关闭防掉速）");
+        end_card();
+
+        ImGui::Spacing();
+
+        begin_card("card_move_util", "GROUND & UTILITY", 196.0f);
+        ImGui::Checkbox("Ground Pre-Strafe", &g_cfg.move.ground_prestrafe);
+        hover_tip("地面大幅度转向（>2.5°/tick）时辅助切角（默认关闭，保证笔直走路）");
+        ImGui::Checkbox("Fast Stop", &g_cfg.move.fast_stop);
+        hover_tip("松开方向键瞬间反拉急停，消除高速滑行惯性");
+        ImGui::Checkbox("Anti-Slow", &g_cfg.move.anti_slow);
+        hover_tip("受击减速/红血跛行/泥水/抱油桶时自动连跳空速绕过减速");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Fast-Ladder", &g_cfg.move.fast_ladder);
+        hover_tip("45° 斜角静默极速爬梯（约 1.41× 速度）");
+        ImGui::Checkbox("EdgeJump [F9]", &g_cfg.move.edge_jump);
+        hover_tip("按住左 Alt 在平台边缘精确起跳（快捷键 F9）");
+        end_card();
+
+        ImGui::TableNextColumn();
+        begin_card("card_move_speed", "SPEED & ENGINE", 316.0f);
+        ImGui::Checkbox("Speedhack", &g_cfg.move.speedhack_enabled);
+        hover_tip("连续多帧模拟引擎移动加速（支持 1.05x 微调至 8.00x 全速）");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Always On", &g_cfg.move.speedhack_always_on);
+        hover_tip("常驻开启倍速（关闭时按住下方热键触发）");
+
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##spdfactor", &g_cfg.move.speedhack_factor, 1.05f, 8.00f, "Multiplier  %.2fx");
+        hover_tip("引擎倍速倍率（1.05x 微提速 - 8.00x 高倍速）");
+
+        if (!g_cfg.move.speedhack_always_on) {
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::Combo("##spdkey", &g_cfg.move.speedhack_key, kHotkeys, 5);
+            hover_tip("按住此键触发倍速（默认 Left Shift）");
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::Checkbox("AirStuck", &g_cfg.move.airstuck_enabled);
+        hover_tip("按住热键定格在空中（躲避冲撞、落石或悬空滞留）");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Air Only", &g_cfg.move.airstuck_air_only);
+        hover_tip("仅在离地腾空状态下允许定格");
+
+        if (g_cfg.move.airstuck_enabled) {
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::Combo("##askey", &g_cfg.move.airstuck_key, kHotkeys, 5);
+            hover_tip("AirStuck 触发热键（默认 V）");
+        }
+
+        ImGui::Spacing();
+        const char* st_str = g_cfg.stats.speedhack_active
+            ? "BOOST"
+            : (g_cfg.stats.airstuck_active ? "STUCK" : "NORMAL");
+        ImGui::TextColored(kMutedText, "CL_Move Hook: %s   |   State: %s",
+                           g_cfg.stats.cl_move_hooked ? "ACTIVE" : "OFF", st_str);
+        end_card();
+
+        ImGui::Spacing();
+
+        begin_card("card_move_meter", "SPEED TELEMETRY", 94.0f);
+        const float spd = g_cfg.stats.speed_2d;
+        char spd_buf[64]{};
+        std::snprintf(spd_buf, sizeof(spd_buf), "%.1f u/s  (Peak %.0f)", spd, g_cfg.stats.peak_speed_2d);
+        ImGui::ProgressBar(std::clamp(spd / 550.0f, 0.0f, 1.0f), ImVec2(-106.0f, 22.0f), spd_buf);
+        ImGui::SameLine(0.0f, 8.0f);
+        if (ImGui::Button("Reset Peak", ImVec2(98.0f, 22.0f))) {
+            g_cfg.stats.peak_speed_2d = 0.0f;
+        }
+        hover_tip("重置本局历史最高地速记录");
+        end_card();
+
+        ImGui::EndTable();
     }
-    hover_tip("重置本局历史最高地速记录");
-    end_card();
 }
 
 void render_radar_page() {
@@ -492,6 +637,9 @@ void render_config_page() {
         ImGui::TextColored(kMutedText, "ClientMode VT  0x%08X", g_cfg.stats.cm_vtable);
         ImGui::TextColored(kMutedText, "D3D9 Device    0x%08X", g_cfg.stats.d3d_device);
         ImGui::TextColored(kMutedText, "VGUI Surface   0x%08X", g_cfg.stats.surface_inst);
+        ImGui::TextColored(kMutedText, "CL_Move        0x%08X (%s)",
+                           g_cfg.stats.cl_move_addr,
+                           g_cfg.stats.cl_move_hooked ? "OK" : "OFF");
         end_card();
 
         ImGui::EndTable();
@@ -561,8 +709,16 @@ void render_watermark(float fps) {
         const char* mode = g_cfg.aim.paused
             ? "PAUSED"
             : (g_cfg.aa.enabled ? "RAGE" : (g_cfg.aim.silent ? "SILENT" : "LEGIT"));
-        std::snprintf(text, sizeof(text), "L4D2 Suite  |  %s  |  %d fps  |  %.0f u/s  |  HOME",
-                      mode, fps_i, g_cfg.stats.speed_2d);
+        if (g_cfg.stats.speedhack_active) {
+            std::snprintf(text, sizeof(text), "L4D2 Suite  |  %s  |  %.2fx SPD  |  %d fps  |  %.0f u/s",
+                          mode, g_cfg.stats.active_speed_factor, fps_i, g_cfg.stats.speed_2d);
+        } else if (g_cfg.stats.airstuck_active) {
+            std::snprintf(text, sizeof(text), "L4D2 Suite  |  %s  |  STUCK  |  %d fps  |  %.0f u/s",
+                          mode, fps_i, g_cfg.stats.speed_2d);
+        } else {
+            std::snprintf(text, sizeof(text), "L4D2 Suite  |  %s  |  %d fps  |  %.0f u/s  |  HOME",
+                          mode, fps_i, g_cfg.stats.speed_2d);
+        }
     } else {
         std::snprintf(text, sizeof(text), "L4D2 Suite  |  IDLE  |  %d fps  |  HOME", fps_i);
     }
@@ -630,9 +786,10 @@ void render_menu() {
         if (sidebar_button("Ragebot", "自瞄、无散布、无后坐力、穿墙与武器循环", g_active_tab == 0)) g_active_tab = 0;
         if (sidebar_button("Anti-Aim", "大陀螺偏转、第三人称与弹道调试叠加层", g_active_tab == 1)) g_active_tab = 1;
         if (sidebar_button("Visuals", "3D 透视、骨骼、血条与物资筛选", g_active_tab == 2)) g_active_tab = 2;
-        if (sidebar_button("Movement", "连跳、90° 自动加速、蹲跳与极速爬梯", g_active_tab == 3)) g_active_tab = 3;
-        if (sidebar_button("Radar", "2D 战术雷达尺寸与目标过滤", g_active_tab == 4)) g_active_tab = 4;
-        if (sidebar_button("Config", "配置文件读写、模块信息与事件日志", g_active_tab == 5)) g_active_tab = 5;
+        if (sidebar_button("FX & Audio", "激光弹道、击杀粒子冲击波、连杀播报与合成音效", g_active_tab == 3)) g_active_tab = 3;
+        if (sidebar_button("Movement", "连跳、90° 自动加速、蹲跳与极速爬梯", g_active_tab == 4)) g_active_tab = 4;
+        if (sidebar_button("Radar", "2D 战术雷达尺寸与目标过滤", g_active_tab == 5)) g_active_tab = 5;
+        if (sidebar_button("Config", "配置文件读写、模块信息与事件日志", g_active_tab == 6)) g_active_tab = 6;
 
         // Bottom live status block inside sidebar
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 56.0f);
@@ -659,9 +816,10 @@ void render_menu() {
             case 0: render_ragebot_page(); break;
             case 1: render_antiaim_page(); break;
             case 2: render_visuals_page(); break;
-            case 3: render_movement_page(); break;
-            case 4: render_radar_page(); break;
-            case 5: render_config_page(); break;
+            case 3: render_fx_page(); break;
+            case 4: render_movement_page(); break;
+            case 5: render_radar_page(); break;
+            case 6: render_config_page(); break;
             default: break;
         }
 

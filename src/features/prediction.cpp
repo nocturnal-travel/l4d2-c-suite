@@ -5,6 +5,7 @@
 #include "../../l4d2_sdk_offsets.hpp"
 #include "../core/config.hpp"
 #include "../core/sdk.hpp"
+#include "speed.hpp"
 #include "spread.hpp"
 
 namespace suite::prediction {
@@ -21,7 +22,8 @@ PredictedState predict_tick(uintptr_t lp, uintptr_t weapon, CUserCmd* cmd,
     if (!is_plausible_ptr(lp) || !cmd) return out;
 
     const int32_t tick_base = read_mem<int32_t>(lp + l4d2::netvars::CTerrorPlayer::m_nTickBase);
-    out.server_time = (tick_base > 0) ? (static_cast<float>(tick_base) * tick_interval) : g_sdk.get_curtime();
+    const int32_t eff_tick_base = (tick_base > 0) ? (tick_base + speed::step_index()) : 0;
+    out.server_time = (eff_tick_base > 0) ? (static_cast<float>(eff_tick_base) * tick_interval) : g_sdk.get_curtime();
     out.pred_seed = (cmd->random_seed != 0)
         ? static_cast<uint32_t>(cmd->random_seed)
         : (spread::md5_pseudo_random(static_cast<uint32_t>(cmd->command_number)) & 0x7FFFFFFFu);

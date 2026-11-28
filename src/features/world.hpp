@@ -111,6 +111,7 @@ public:
         const bool want_esp = g_cfg.esp.enabled;
         const bool want_radar = g_cfg.radar.enabled;
         const bool want_vm = want_esp ||
+            g_cfg.fx.bullet_tracers || g_cfg.fx.kill_shockwave || g_cfg.fx.kill_tags || g_cfg.fx.offscreen_arrows ||
             (g_cfg.aim.enabled && (g_cfg.aim.draw_target_line || g_cfg.dbg.show_hitboxes || g_cfg.dbg.show_aim_point));
         if (!want_esp && !want_radar) {
             if (want_vm) snap.has_view_matrix = g_sdk.read_view_matrix(snap.view_matrix);

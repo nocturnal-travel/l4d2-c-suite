@@ -56,9 +56,11 @@ $dllSources = @(
     (Join-Path $root "src\features\prediction.cpp"),
     (Join-Path $root "src\features\hitbox_autowall.cpp"),
     (Join-Path $root "src\features\antiaim.cpp"),
+    (Join-Path $root "src\features\speed.cpp"),
     (Join-Path $root "src\features\aimbot.cpp"),
     (Join-Path $root "src\features\movement.cpp"),
     (Join-Path $root "src\features\esp.cpp"),
+    (Join-Path $root "src\features\fx.cpp"),
     (Join-Path $root "src\features\radar.cpp"),
     (Join-Path $root "src\ui\menu.cpp"),
     (Join-Path $root "src\main.cpp")
@@ -77,7 +79,7 @@ if ($Package) {
 }
 
 Write-Host "[*] Building l4d2_suite.dll ..."
-& $gxx @commonFlags -shared -I$imgui -I$root @dllSources -o $outDll -ld3d9 -lgdi32 -limm32 -ldwmapi
+& $gxx @commonFlags -shared -I$imgui -I$root @dllSources -o $outDll -ld3d9 -lgdi32 -limm32 -ldwmapi -lwinmm
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[*] Building l4d2_injector.exe ..."

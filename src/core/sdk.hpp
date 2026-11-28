@@ -66,8 +66,22 @@ namespace l4d2_ext {
     inline constexpr size_t kInputCamToThirdPerson      = 32u;
     inline constexpr size_t kInputCamToFirstPerson      = 33u;
 
-    // CL_Move bSendPacket offset relative to CL_Move EBP (verified at engine.dll + 0x7D31D)
-    inline constexpr intptr_t kClMoveSendPacketOffset   = -0x1D;
+    // IEngineSoundClient003 & IEngineSoundServer003 (verified engine.dll 0x4230C8 / 0x423160, EmitSound at vt[5], ret 0x38)
+    inline constexpr uintptr_t kRvaEngineSoundClient    = 0x4230C8u;
+    inline constexpr uintptr_t kRvaEngineSoundServer    = 0x423160u;
+    inline constexpr size_t    kEngineSoundEmitSound    = 5u;
+
+    // CL_Move (verified on live L4D2 engine.dll TimeDateStamp=0x6AFCB59C, SizeOfImage=0x73F000):
+    //   Entry RVA +0x7D120: 55 8B EC 81 EC 9C 00 00 00 (9 bytes, zero relative operands)
+    //   bSendPacket at [ebp - 0x1D], check at +0x7D31D: 80 7D E3 00
+    //   CClientState::m_flNextCmdTime at [esi + 0x70] (double, verified +0x7D1EA: fld qword ptr [esi+0x70])
+    //   CL_SendMove command cap at +0x7D027: cmp eax, 0x0F (MAX_NEW_COMMANDS = 15)
+    inline constexpr uintptr_t kRvaClMove               = 0x07D120u;
+    inline constexpr uintptr_t kRvaClMoveSendPacketChk  = 0x07D31Du;
+    inline constexpr uintptr_t kClientStateNextCmdTime  = 0x70u;
+    inline constexpr size_t    kClMovePrologueLen       = 9u;
+    inline constexpr int       kMaxCommandsPerApple     = 15;
+    inline constexpr intptr_t  kClMoveSendPacketOffset  = -0x1D;
 }
 
 using CreateInterfaceFn = void*(__cdecl*)(const char* name, int* return_code);
@@ -137,6 +151,13 @@ struct SdkContext {
     RandomSeedFn random_seed = nullptr;
     RandomFloatFn random_float = nullptr;
 
+    uintptr_t cl_move_addr = 0;
+
+    void* sound_client = nullptr;
+    uintptr_t* sound_client_vtable = nullptr;
+    void* sound_server = nullptr;
+    uintptr_t* sound_server_vtable = nullptr;
+
     Matrix4x4 last_vm{};
     bool has_last_vm = false;
     mutable std::mutex cache_mtx_;
@@ -184,6 +205,8 @@ struct SdkContext {
         resolve_vgui_surface();
         resolve_prediction_and_input();
         resolve_cvars();
+        resolve_cl_move();
+        resolve_engine_sound();
 
         if (!resolve_d3d9_device()) {
             return false;
@@ -208,6 +231,7 @@ struct SdkContext {
         g_cfg.stats.cm_vtable = client_mode_count > 0 ? static_cast<uint32_t>(reinterpret_cast<uintptr_t>(client_mode_vtables[0])) : 0;
         g_cfg.stats.d3d_device = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(d3d_device));
         g_cfg.stats.surface_inst = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(vgui_surface));
+        g_cfg.stats.cl_move_addr = static_cast<uint32_t>(cl_move_addr);
         return true;
     }
 
@@ -617,6 +641,111 @@ private:
         // Verified live from client.dll 0x100A7A92: mov edx, [eax+0x34] -> slot 13
         if (vt && is_plausible_ptr(vt[13])) {
             cvar_find = reinterpret_cast<FindVarFn>(vt[13]);
+        }
+    }
+
+    void resolve_cl_move() {
+        cl_move_addr = 0;
+        if (!eng_base || eng_size < 0x100000u) return;
+
+        auto match_prologue = [](const uint8_t* p) noexcept -> bool {
+            static constexpr uint8_t kPrologue[9] = {
+                0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x9C, 0x00, 0x00, 0x00
+            };
+            return std::memcmp(p, kPrologue, sizeof(kPrologue)) == 0;
+        };
+
+        auto has_send_packet_cmp = [](const uint8_t* fn, size_t max_off) noexcept -> bool {
+            for (size_t off = 0x160u; off + 4u <= max_off; ++off) {
+                if (fn[off] == 0x80 && fn[off + 1] == 0x7D && fn[off + 2] == 0xE3 && fn[off + 3] == 0x00) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // 1. Primary verified RVA path (engine.dll + 0x7D120 & +0x7D31D)
+        if (l4d2_ext::kRvaClMoveSendPacketChk + 4u < eng_size) {
+            const auto* cand = reinterpret_cast<const uint8_t*>(eng_base + l4d2_ext::kRvaClMove);
+            const auto* sp_chk = reinterpret_cast<const uint8_t*>(eng_base + l4d2_ext::kRvaClMoveSendPacketChk);
+            if (match_prologue(cand) &&
+                sp_chk[0] == 0x80 && sp_chk[1] == 0x7D && sp_chk[2] == 0xE3 && sp_chk[3] == 0x00) {
+                cl_move_addr = eng_base + l4d2_ext::kRvaClMove;
+                g_cfg.log("[+] Verified CL_Move at 0x%08X (RVA 0x%X)",
+                          static_cast<unsigned>(cl_move_addr),
+                          static_cast<unsigned>(l4d2_ext::kRvaClMove));
+                return;
+            }
+        }
+
+        // 2. Fallback AOB scan inside engine.dll .text for minor build shifts
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(eng_base);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(eng_base + dos->e_lfanew);
+        const auto* sec = IMAGE_FIRST_SECTION(nt);
+        for (WORD s = 0; s < nt->FileHeader.NumberOfSections; ++s) {
+            if ((sec[s].Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0) continue;
+            const uintptr_t s_start = eng_base + sec[s].VirtualAddress;
+            const size_t s_len = std::min<size_t>(sec[s].Misc.VirtualSize, eng_size - sec[s].VirtualAddress);
+            if (s_len < 0x300u) continue;
+
+            const auto* base = reinterpret_cast<const uint8_t*>(s_start);
+            for (size_t i = 0; i + 0x2A0u < s_len; ++i) {
+                if (!match_prologue(base + i)) continue;
+                // Check: A1 ?? ?? ?? ?? 33 C5 89 45 FC 56 E8 ?? ?? ?? ?? 8B F0 83 7E 68 02
+                if (base[i + 9] == 0xA1 &&
+                    base[i + 14] == 0x33 && base[i + 15] == 0xC5 &&
+                    base[i + 16] == 0x89 && base[i + 17] == 0x45 && base[i + 18] == 0xFC &&
+                    base[i + 19] == 0x56 && base[i + 20] == 0xE8 &&
+                    base[i + 25] == 0x8B && base[i + 26] == 0xF0 &&
+                    base[i + 27] == 0x83 && base[i + 28] == 0x7E &&
+                    base[i + 29] == 0x68 && base[i + 30] == 0x02 &&
+                    has_send_packet_cmp(base + i, 0x2A0u)) {
+                    cl_move_addr = s_start + i;
+                    g_cfg.log("[+] Scanned CL_Move at 0x%08X (RVA 0x%X)",
+                              static_cast<unsigned>(cl_move_addr),
+                              static_cast<unsigned>(cl_move_addr - eng_base));
+                    return;
+                }
+            }
+        }
+        g_cfg.log("[!] CL_Move prologue validation failed; speed engine gated");
+    }
+
+    void resolve_engine_sound() {
+        auto ci = reinterpret_cast<CreateInterfaceFn>(reinterpret_cast<void*>(
+            GetProcAddress(reinterpret_cast<HMODULE>(eng_base), "CreateInterface")));
+
+        if (ci) {
+            sound_client = ci("IEngineSoundClient003", nullptr);
+            sound_server = ci("IEngineSoundServer003", nullptr);
+        }
+        if (!sound_client && eng_size > l4d2_ext::kRvaEngineSoundClient + 4u) {
+            sound_client = reinterpret_cast<void*>(eng_base + l4d2_ext::kRvaEngineSoundClient);
+        }
+        if (!sound_server && eng_size > l4d2_ext::kRvaEngineSoundServer + 4u) {
+            sound_server = reinterpret_cast<void*>(eng_base + l4d2_ext::kRvaEngineSoundServer);
+        }
+
+        auto validate_vt = [&](void* inst) noexcept -> uintptr_t* {
+            if (!is_plausible_ptr(reinterpret_cast<uintptr_t>(inst))) return nullptr;
+            uintptr_t* vt = *reinterpret_cast<uintptr_t**>(inst);
+            if (!is_plausible_ptr(reinterpret_cast<uintptr_t>(vt))) return nullptr;
+            const uintptr_t fn = vt[l4d2_ext::kEngineSoundEmitSound];
+            if (fn < eng_base || fn >= eng_base + eng_size) return nullptr;
+            // Verify standard prologue (55 8B EC 56 8B 75 14) of CEngineSound*::EmitSound (slot 5)
+            const auto* b = reinterpret_cast<const uint8_t*>(fn);
+            if (b[0] == 0x55 && b[1] == 0x8B && b[2] == 0xEC && b[3] == 0x56 &&
+                b[4] == 0x8B && b[5] == 0x75 && b[6] == 0x14) {
+                return vt;
+            }
+            return nullptr;
+        };
+
+        sound_client_vtable = validate_vt(sound_client);
+        sound_server_vtable = validate_vt(sound_server);
+        if (sound_client_vtable || sound_server_vtable) {
+            g_cfg.log("[+] Resolved IEngineSound vt: Client=%p Server=%p",
+                      sound_client_vtable, sound_server_vtable);
         }
     }
 
