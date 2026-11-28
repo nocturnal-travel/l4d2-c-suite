@@ -11,11 +11,14 @@ Left 4 Dead 2 (32-bit Source Engine / Direct3D 9) 内部研究与娱乐套件，
 
 ## 功能概览
 
-- **Ragebot / Ballistics**：引擎预测（`IPrediction` + `IGameMovement` + `C_TerrorGun::UpdateSpread`）、No-Spread / No-Recoil、霰弹弹丸簇中心补偿、Hitbox 多点扫描与可穿掩体检测、LagComp `tick_count` 对齐、近战 360° 锁敌与武器循环辅助。
+- **Ragebot / Ballistics**：引擎预测（`IPrediction` + `IGameMovement` + `C_TerrorGun::UpdateSpread`）、No-Spread / No-Recoil、霰弹弹丸簇中心补偿、Hitbox 多点扫描与可穿掩体检测、LagComp `tick_count` 对齐、近战 360° 锁敌（精准 Hitbox 测距）、特感灵魂态过滤、空弹夹零延迟换弹与满弹瞬间 **Reload Cancel Q-Q** / 栓狙（`CSniper_AWP` / `CSniper_Scout`）与近战 Q-Q 取消后摇。
 - **Anti-Aim / Camera**：服务端偏航/俯仰偏转、完整世界方向无失真 `FixMovement`、第三人称镜头（带防穿墙 Hull Trace）与调试叠加层。
 - **Visuals / 2D Radar**：幸存者 / 特感 / Tank / Witch / 普感 / 物资 ESP（边角框、双层血条、骨骼、射线）、地图去雾增亮 / Fullbright、自定义世界 FOV 与持枪 FOV、独立可拖动 2D 雷达。
-- **Movement**：1-tick Bunnyhop、基于 `server.dll` `AirAccelerate` 零掉速圆的 CS:GO 风格全向空中加速（WASD 甩尾与满速 U 型掉头）、防减速连跳、45° 极速爬梯、EdgeJump 与实时地速遥测。
-- **UI & Config**：Direct3D 9 内部 ImGui 菜单（v1.91.8）、3 槽位本地 `.ini` 配置读写、模块地址与事件日志面板、一键安全恢复 Hook 并卸载。
+- **FX & Audio（视听反馈与枪声控制）**：
+  - **3D 视觉特效**：近裁剪面防反拉 **3D 霓虹激光弹道**、击杀 **3D 双层冲击波环 + 物理火花粒子炸裂**、**3D 击杀/爆头飘字**、动态准星 X 命中叉、击杀屏幕边缘辉光脉冲、**连杀横幅（`DOUBLE KILL` → `GODLIKE!`）与右上角击杀播报**、视野外特感方向预警箭头以及全局 Rainbow RGB 模式。
+  - **零依赖合成音效与关枪声**：内置 44.1kHz 16-bit 内存 WAV 合成器（无需外部音频文件），提供 **Skeet Metallic / Valorant Crystal / Retro Arcade / Heavy Bass** 4 套音效包、连杀五声音阶升调与菜单一键试听；通过 `IEngineSound` VMT Hook 实现 **Mute Gunshots（精准屏蔽全部/仅本地枪声）**，完整保留特感提示音、换弹声与击杀音效。
+- **Movement & Speed Engine**：1-tick Bunnyhop、基于 `server.dll` `AirAccelerate` 零掉速圆的全向空中加速（倍速期滚动物理同步）、**Fast Stop 急停**、可选 **Ground Pre-Strafe**、防减速连跳、45° 极速爬梯、EdgeJump、**`CL_Move` 连续多帧倍速引擎（`1.05×`–`8.00×` 小数累加平滑加速，支持热键与常驻）**、**AirStuck 空中定格** 与实时地速遥测。
+- **UI & Config**：Direct3D 9 内部 ImGui 菜单（v1.91.8，含独立 `FX & Audio` 页签）、3 槽位本地 `.ini` 配置读写、模块地址与事件日志面板、一键安全恢复全部 VMT / Trampoline Hook 并卸载。
 
 ## 快速使用（推荐单人 `-insecure` 模式）
 
