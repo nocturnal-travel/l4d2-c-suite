@@ -50,6 +50,6 @@ void collect_hitbox_points(uintptr_t ent, const Vec3& origin, const Vec3& eye_po
 [[nodiscard]] ShotEval evaluate_shot(uintptr_t lp, uintptr_t target_ent,
                                      const Vec3& eye_pos, const Vec3& target_pt,
                                      const WeaponPenProfile& pen,
-                                     bool autowall_enabled, bool anti_ff) noexcept;
+                                     bool check_visibility, bool autowall_enabled, bool anti_ff) noexcept;
 
 }  // namespace suite::hitbox

@@ -21,7 +21,7 @@ void render(const WorldSnapshot& snap) {
         (g_cfg.ui.menu_open ? 0 : ImGuiWindowFlags_NoInputs);
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.055f, 0.075f, 0.115f, g_cfg.radar.bg_alpha));
     ImGui::PushStyleColor(ImGuiCol_TitleBg, ImVec4(0.045f, 0.062f, 0.098f, 0.95f));
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.055f, 0.080f, 0.125f, 0.98f));
@@ -34,8 +34,12 @@ void render(const WorldSnapshot& snap) {
         const ImVec2 center(p0.x + avail.x * 0.5f, p0.y + avail.y * 0.5f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        // Top subtle cyan accent line
-        dl->AddRectFilled(win_pos, ImVec2(win_pos.x + win_sz.x, win_pos.y + 2.0f), IM_COL32(56, 189, 248, 220));
+        dl->AddRect(win_pos,ImVec2(win_pos.x+win_sz.x,win_pos.y+win_sz.y),IM_COL32(90,145,210,85),12);
+        dl->AddRectFilledMultiColor(ImVec2(win_pos.x+8,win_pos.y),ImVec2(win_pos.x+win_sz.x-8,win_pos.y+2),
+            IM_COL32(65,225,255,240),IM_COL32(195,85,255,230),IM_COL32(195,85,255,230),IM_COL32(65,225,255,240));
+        dl->PushClipRect(p0,ImVec2(win_pos.x+win_sz.x-2,win_pos.y+win_sz.y-2),true);
+        dl->AddCircleFilled(center,radius,IM_COL32(6,12,28,60),64);
+        dl->AddCircle(center,radius,IM_COL32(90,170,235,60),64,3);
 
         // Rings & FOV cone
         for (int r = 1; r <= 3; ++r) {
@@ -43,11 +47,17 @@ void render(const WorldSnapshot& snap) {
         }
         dl->AddLine(ImVec2(center.x - radius, center.y), ImVec2(center.x + radius, center.y), IM_COL32(40, 52, 72, 160));
         dl->AddLine(ImVec2(center.x, center.y - radius), ImVec2(center.x, center.y + radius), IM_COL32(40, 52, 72, 160));
-        const float fov_d = radius * 0.7071f;
-        dl->AddLine(center, ImVec2(center.x - fov_d, center.y - fov_d), IM_COL32(65, 115, 165, 130));
-        dl->AddLine(center, ImVec2(center.x + fov_d, center.y - fov_d), IM_COL32(65, 115, 165, 130));
+        const float half_fov = deg2rad(std::clamp(g_cfg.esp.override_fov ? g_cfg.esp.camera_fov : 90.0f,75.0f,135.0f))*0.5f;
+        ImVec2 cone[26]; cone[0] = center;
+        for (int i=0;i<=24;++i) {
+            const float angle = -kPi*0.5f-half_fov+2*half_fov*i/24;
+            cone[i+1] = ImVec2(center.x+std::cos(angle)*radius,center.y+std::sin(angle)*radius);
+        }
+        dl->AddConvexPolyFilled(cone,26,IM_COL32(75,150,230,19));
+        dl->AddLine(center,cone[1],IM_COL32(100,185,255,65));
+        dl->AddLine(center,cone[25],IM_COL32(100,185,255,65));
 
-        if (snap.in_game) {
+        if (snap.in_game && snap.local_origin.is_finite() && std::isfinite(snap.local_yaw)) {
             const float scale = radius / std::max(g_cfg.radar.range_units, 400.0f);
             const float yaw_rad = deg2rad(snap.local_yaw);
             const float fx = std::cos(yaw_rad);
@@ -78,6 +88,7 @@ void render(const WorldSnapshot& snap) {
 
             // Pass 1: Supplies & Commons
             for (const auto& a : snap.actors) {
+                if (!a.origin.is_finite() || !std::isfinite(a.dist_units)) continue;
                 if (a.kind == ActorKind::Supply && g_cfg.radar.show_supplies && a.dist_units <= g_cfg.radar.range_units) {
                     const ImVec2 pt = project(a.origin);
                     dl->AddRectFilled(ImVec2(pt.x - 2.5f, pt.y - 2.5f), ImVec2(pt.x + 2.5f, pt.y + 2.5f), IM_COL32(70, 210, 230, 220));
@@ -89,8 +100,16 @@ void render(const WorldSnapshot& snap) {
 
             // Pass 2: Survivors & Specials
             for (const auto& a : snap.actors) {
+                if (!a.origin.is_finite() || !std::isfinite(a.dist_units)) continue;
                 if (a.kind == ActorKind::Supply || a.kind == ActorKind::CommonInfected) continue;
                 const ImVec2 pt = project(a.origin);
+                if (a.kind != ActorKind::Survivor) {
+                    const float pulse = 0.5f+0.5f*std::sin(static_cast<float>(ImGui::GetTime())*4-a.dist_units*0.002f);
+                    const ImU32 rgb = a.kind == ActorKind::Tank ? IM_COL32(255,45,95,0) :
+                        (a.kind == ActorKind::Witch ? IM_COL32(210,85,255,0) : IM_COL32(255,150,45,0));
+                    dl->AddCircleFilled(pt,10+pulse*3,rgb | (static_cast<ImU32>(18+pulse*20)<<24),24);
+                    dl->AddCircle(pt,8+pulse*3,rgb | (static_cast<ImU32>(55+pulse*50)<<24),24,1.5f);
+                }
                 if (a.kind == ActorKind::Survivor) {
                     const ImU32 fill = a.pinned ? IM_COL32(255, 65, 65, 245)
                                                 : (a.incap ? IM_COL32(255, 200, 50, 245) : IM_COL32(60, 230, 120, 245));
@@ -114,6 +133,7 @@ void render(const WorldSnapshot& snap) {
             ImVec2(center.x + 5.0f, center.y + 5.0f),
             ImVec2(center.x - 5.0f, center.y + 5.0f),
             IM_COL32(70, 230, 255, 255));
+        dl->PopClipRect();
     }
     ImGui::End();
     ImGui::PopStyleColor(3);

@@ -457,17 +457,31 @@ struct SdkContext {
         std::string resolved;
         const uintptr_t fn_get_cc = read_mem<uintptr_t>(net_vt + 4);
         if (fn_get_cc >= cli_base && fn_get_cc < cli_base + cli_size) {
-            const auto* b = reinterpret_cast<const uint8_t*>(fn_get_cc);
+            uintptr_t target = fn_get_cc;
+            const auto* b = reinterpret_cast<const uint8_t*>(target);
+            if (b[0] == 0xE9) {
+                const int32_t rel = *reinterpret_cast<const int32_t*>(b + 1);
+                const uintptr_t jumped = target + 5u + static_cast<uintptr_t>(rel);
+                if (jumped >= cli_base && jumped < cli_base + cli_size) {
+                    target = jumped;
+                    b = reinterpret_cast<const uint8_t*>(target);
+                }
+            }
+            uintptr_t cc_ptr = 0;
             if (b[0] == 0xB8) {
-                const uintptr_t cc_ptr = *reinterpret_cast<const uintptr_t*>(b + 1);
-                if (cc_ptr >= cli_base && cc_ptr < cli_base + cli_size) {
-                    const uintptr_t name_ptr = read_mem<uintptr_t>(cc_ptr + 8);
-                    if (name_ptr >= cli_base && name_ptr < cli_base + cli_size) {
-                        resolved = reinterpret_cast<const char*>(name_ptr);
-                    }
+                cc_ptr = *reinterpret_cast<const uintptr_t*>(b + 1);
+            } else {
+                using GetClientClassFn = uintptr_t(__thiscall*)(void*);
+                cc_ptr = reinterpret_cast<GetClientClassFn>(fn_get_cc)(reinterpret_cast<void*>(ent + 0x8));
+            }
+            if (cc_ptr >= cli_base && cc_ptr < cli_base + cli_size) {
+                const uintptr_t name_ptr = read_mem<uintptr_t>(cc_ptr + 8);
+                if (name_ptr >= cli_base && name_ptr < cli_base + cli_size) {
+                    resolved = reinterpret_cast<const char*>(name_ptr);
                 }
             }
         }
+        if (resolved.empty()) return kEmpty;
         std::lock_guard<std::mutex> lk(cache_mtx_);
         auto [ins, _] = vtable_class_cache.emplace(net_vt, std::move(resolved));
         return ins->second;

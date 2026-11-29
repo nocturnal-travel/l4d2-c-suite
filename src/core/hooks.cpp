@@ -90,7 +90,7 @@ int g_applied_light_mode = -1;
 float g_applied_vm_fov = -1.0f;
 
 void sync_visual_convars(bool force_restore = false) noexcept {
-    const int want_light = force_restore ? 0 : std::clamp(g_cfg.esp.map_light_mode, 0, 2);
+    const int want_light = force_restore ? 0 : std::clamp(g_cfg.esp.map_light_mode, 0, 3);
     if (want_light != g_applied_light_mode) {
         if (want_light == 0) {
             g_sdk.set_convar_int("mat_fullbright", 0);
@@ -109,8 +109,19 @@ void sync_visual_convars(bool force_restore = false) noexcept {
             g_sdk.set_convar_int("r_ambientboost", 1);
             g_sdk.set_convar_float("r_ambientfactor", 25.0f);
             g_sdk.set_convar_float("mat_monitorgamma", 1.6f);
+        } else if (want_light == 3) {
+            // Preserve directional lighting and remove fog for crisp neon contrast.
+            g_sdk.set_convar_int("mat_fullbright", 0);
+            g_sdk.set_convar_int("fog_override", 1);
+            g_sdk.set_convar_int("fog_enable", 0);
+            g_sdk.set_convar_int("fog_enable_water_fog", 0);
+            g_sdk.set_convar_int("r_ambientboost", 0);
+            g_sdk.set_convar_float("r_ambientfactor", 2.0f);
+            g_sdk.set_convar_float("mat_monitorgamma", 2.4f);
         } else {
             // Fullbright: max clarity on pitch-black maps
+            g_sdk.set_convar_int("r_ambientboost", 1);
+            g_sdk.set_convar_float("r_ambientfactor", 5.0f);
             g_sdk.set_convar_int("mat_fullbright", 1);
             g_sdk.set_convar_int("fog_override", 1);
             g_sdk.set_convar_int("fog_enable", 0);
@@ -604,7 +615,11 @@ HRESULT APIENTRY hk_end_scene(IDirect3DDevice9* dev) {
             io.MouseDrawCursor = g_cfg.ui.menu_open;
 
             g_world_scanner.collect(g_world_snap);
+            // WorldScanner predates kill beams: acquire the matrix even with all ESP disabled.
+            if (g_world_snap.in_game && g_cfg.fx.kill_beam && !g_world_snap.has_view_matrix)
+                g_world_snap.has_view_matrix = g_sdk.read_view_matrix(g_world_snap.view_matrix);
             ImDrawList* bg_dl = ImGui::GetBackgroundDrawList();
+            fx::render_atmosphere(bg_dl, g_world_snap.in_game, io.DisplaySize.x, io.DisplaySize.y);
             esp::render(bg_dl, g_world_snap, io.DisplaySize.x, io.DisplaySize.y);
             aimbot::render_overlay(bg_dl, g_world_snap.has_view_matrix ? &g_world_snap.view_matrix : nullptr,
                                    io.DisplaySize.x, io.DisplaySize.y);

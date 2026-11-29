@@ -261,8 +261,6 @@ bool run_melee_aimbot(CUserCmd* cmd, uintptr_t lp, const Vec3& eye_pos, const Ve
     Vec3 best_ang{};
 
     for (const auto& c : candidates) {
-        if (c.is_boomer && g_cfg.aim.avoid_close_boomer) continue;
-
         Vec3 pt = {c.origin.x, c.origin.y, c.origin.z + (c.tier == 3 ? 46.0f : 44.0f)};
         Matrix3x4 bones[128];
         int n_bones = 0;
@@ -272,10 +270,13 @@ bool run_melee_aimbot(CUserCmd* cmd, uintptr_t lp, const Vec3& eye_pos, const Ve
             if (!pts.empty()) pt = pts[0].point;
         }
         // Measure true eye-to-hitbox distance (fixes skipping targets standing directly in front where eye->feet > 74u)
-        if (eye_pos.dist_to(pt) > kMeleeHitboxReach) continue;
+        const Vec3 delta = pt - eye_pos;
+        const float reach_sq = delta.length_sq();
+        if (!delta.is_finite() || reach_sq < 1e-6f ||
+            reach_sq > kMeleeHitboxReach * kMeleeHitboxReach) continue;
 
-        const Vec3 ang = clamp_angles(vector_angles(pt - eye_pos));
-        if (angle_fov(ref_view, ang) > g_cfg.aim.fov) continue;
+        const Vec3 ang = clamp_angles(vector_angles(delta));
+        if (g_cfg.aim.fov < 179.0f && angle_fov(ref_view, ang) > g_cfg.aim.fov) continue;
 
         best = &c;
         best_pt = pt;
@@ -368,6 +369,9 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     }
 
     const std::string& wcls = g_sdk.resolve_class_name(wep);
+    std::snprintf(g_cfg.stats.aim_wep_class, sizeof(g_cfg.stats.aim_wep_class), "%s",
+                  wcls.empty() ? "<unknown>" : wcls.c_str());
+    g_cfg.stats.aim_trace_ok = (g_sdk.engine_trace != nullptr && g_sdk.trace_ray != nullptr);
     if (is_non_combat_weapon(wcls)) {
         antiaim::on_create_move(cmd, lp, false, send_packet);
         return g_cfg.aa.enabled;
@@ -382,11 +386,16 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     // 1. Run non-destructive L4D2 Engine Prediction + UpdateSpread
     const auto pred = prediction::predict_tick(lp, wep, cmd, tick_interval, !melee);
     const Vec3 eye_pos = pred.eye_pos;
-    const Vec3 punch = pred.punch;
-    const float server_time = pred.server_time;
-    const uint32_t pred_seed = pred.pred_seed;
+    const Vec3 punch = pred.punch.is_finite() ? pred.punch : Vec3{};
+    const float server_time = std::isfinite(pred.server_time) ? pred.server_time : g_sdk.get_curtime();
+    const bool valid_eye = eye_pos.is_finite();
+    g_cfg.stats.prediction_ok = pred.valid && valid_eye;
+    if (!valid_eye) {
+        antiaim::on_create_move(cmd, lp, false, send_packet);
+        return g_cfg.aa.enabled;
+    }
 
-    g_cfg.stats.prediction_ok = pred.valid;
+    const uint32_t pred_seed = pred.pred_seed;
     g_cfg.stats.weapon_spread_deg = melee ? 0.0f : read_mem<float>(wep + l4d2_ext::kWeaponSpreadOffset);
     g_cfg.stats.predicted_spread_deg = (pred.spread_deg >= 0.0f) ? pred.spread_deg : g_cfg.stats.weapon_spread_deg;
 
@@ -454,7 +463,7 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     for (int idx = 1; idx <= highest_idx; ++idx) {
         if (idx == local_idx) continue;
         const uintptr_t ent = static_cast<uintptr_t>(ent_arr[idx].m_pEntity);
-        if (!is_plausible_ptr(ent)) continue;
+        if (ent == lp || !is_plausible_ptr(ent)) continue;
         if (read_mem<uint8_t>(ent + l4d2::engine_offsets::Entity_m_bDormant)) continue;
 
         const std::string& cls = g_sdk.resolve_class_name(ent);
@@ -524,7 +533,7 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
     }
 
     std::sort(candidates.begin(), candidates.end(), [](const CandidateTarget& a, const CandidateTarget& b) {
-        if (g_cfg.aim.prioritize_specials && a.tier != b.tier) {
+        if (a.tier != b.tier && (a.tier == 0 || b.tier == 0 || g_cfg.aim.prioritize_specials)) {
             return a.tier < b.tier;
         }
         // Threat-aware sorting: very close commons (<160u) jump ahead of far-away commons
@@ -579,7 +588,7 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
         Vec3 vel_lead{};
         if (!g_cfg.aim.lagcomp_align && g_cfg.aim.vel_predict && c.has_vel) {
             const Vec3 vel = read_mem<Vec3>(c.ent + l4d2::netvars::CTerrorPlayer::m_vecVelocity_0_);
-            vel_lead = vel * tick_interval;
+            if (vel.is_finite()) vel_lead = vel * tick_interval;
         }
 
         const int max_pts = (c.tier <= 2) ? 10 : 4;
@@ -587,13 +596,16 @@ bool on_create_move(CUserCmd* cmd, bool* send_packet) noexcept {
         for (const auto& hp : hb_points) {
             if (++checked > max_pts) break;
             const Vec3 pt = hp.point + vel_lead;
-            const Vec3 ang = clamp_angles(vector_angles(pt - eye_pos));
+            const Vec3 delta = pt - eye_pos;
+            if (!delta.is_finite() || delta.length_sq() < 1e-6f) continue;
+            const Vec3 ang = clamp_angles(vector_angles(delta));
             if (g_cfg.aim.fov < 179.0f && angle_fov(ref_view, ang) > g_cfg.aim.fov) continue;
 
             hitbox::ShotEval eval{};
-            if (g_cfg.aim.vis_check) {
+            if (g_cfg.aim.vis_check || g_cfg.aim.anti_friendly_fire) {
                 eval = hitbox::evaluate_shot(lp, c.ent, eye_pos, pt, pen_profile,
-                                             g_cfg.aim.autowall, g_cfg.aim.anti_friendly_fire);
+                                             g_cfg.aim.vis_check, g_cfg.aim.autowall,
+                                             g_cfg.aim.anti_friendly_fire);
                 if (!eval.can_hit) continue;
             } else {
                 eval.can_hit = true;

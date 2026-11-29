@@ -47,6 +47,9 @@ void play_preview_sound(bool boss_finisher) noexcept;
 // Clears all active particles, tracers, and stops any async audio before DLL unload.
 void shutdown() noexcept;
 
+// Drawn before ESP so the subtle night tint never dims neon overlays.
+void render_atmosphere(ImDrawList* dl, bool in_game, float width, float height) noexcept;
+
 // Updates kill tracking / physics and renders all 3D/2D visual effects & off-screen arrows.
 void update_and_render(ImDrawList* dl, const Matrix4x4* vm,
                        const Vec3& local_origin, float local_yaw,

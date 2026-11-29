@@ -219,7 +219,7 @@ void collect_hitbox_points(uintptr_t ent, const Vec3& origin, const Vec3& eye_po
 ShotEval evaluate_shot(uintptr_t lp, uintptr_t target_ent,
                        const Vec3& eye_pos, const Vec3& target_pt,
                        const WeaponPenProfile& pen,
-                       bool autowall_enabled, bool anti_ff) noexcept {
+                       bool check_visibility, bool autowall_enabled, bool anti_ff) noexcept {
     ShotEval res{};
     if (!g_sdk.engine_trace || !g_sdk.trace_ray) {
         res.can_hit = true;
@@ -228,10 +228,7 @@ ShotEval evaluate_shot(uintptr_t lp, uintptr_t target_ent,
 
     const Vec3 delta = target_pt - eye_pos;
     const float total_dist = delta.length();
-    if (total_dist < 1.0f) {
-        res.can_hit = true;
-        return res;
-    }
+    if (!std::isfinite(total_dist) || total_dist < 1e-3f) return res;
     const Vec3 dir = delta * (1.0f / total_dist);
 
     MultiSkipFilter filter;
@@ -254,7 +251,7 @@ ShotEval evaluate_shot(uintptr_t lp, uintptr_t target_ent,
             return res;
         }
 
-        if (hit == target_ent || tr.fraction() >= 0.98f) {
+        if (!check_visibility || hit == target_ent || tr.fraction() >= 0.98f) {
             res.can_hit = true;
             res.penetrated = (res.pen_count > 0);
             res.damage_scale = dmg_scale;

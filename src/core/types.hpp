@@ -1,4 +1,12 @@
 #pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -6,6 +14,17 @@
 #include <cstring>
 
 namespace suite {
+
+[[nodiscard]] inline bool is_plausible_ptr(uintptr_t address) noexcept {
+    // A large-address-aware x86 process can map user pages above 2 GiB.
+    static const auto limits = [] {
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        return info;
+    }();
+    return address >= reinterpret_cast<uintptr_t>(limits.lpMinimumApplicationAddress) &&
+           address <= reinterpret_cast<uintptr_t>(limits.lpMaximumApplicationAddress);
+}
 
 inline constexpr float kPi = 3.14159265358979323846f;
 inline constexpr float kUnitsPerMeter = 52.49f;
@@ -327,7 +346,7 @@ struct alignas(16) SimpleTraceResult {
     [[nodiscard]] const char* surface_name() const noexcept {
         uintptr_t p = 0;
         std::memcpy(&p, raw + 0x3C, sizeof(p));
-        return (p >= 0x100000u && p < 0x7FFF0000u) ? reinterpret_cast<const char*>(p) : "";
+        return (p >= 0x100000u && is_plausible_ptr(p)) ? reinterpret_cast<const char*>(p) : "";
     }
 };
 
@@ -415,10 +434,6 @@ inline void angle_vectors(const Vec3& ang, Vec3& fwd, Vec3& right, Vec3& up) noe
     angle_vectors(target_ang, tf, tr, tu);
     const float dot = std::clamp(vf.dot(tf), -1.0f, 1.0f);
     return std::acos(dot) * (180.0f / kPi);
-}
-
-[[nodiscard]] inline bool is_plausible_ptr(uintptr_t p) noexcept {
-    return p >= 0x10000u && p < 0x7FFF0000u;
 }
 
 template <typename T>

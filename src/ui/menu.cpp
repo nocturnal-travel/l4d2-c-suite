@@ -300,96 +300,78 @@ void render_antiaim_page() {
 }
 
 void render_visuals_page() {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(6,5));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(6,3));
     if (ImGui::BeginTable("vis_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextColumn();
-        begin_card("card_esp_filter", "ESP ENTITIES", 242.0f);
+        begin_card("card_esp_filter", "ESP ENTITIES", 246);
         ImGui::Checkbox("Enable ESP", &g_cfg.esp.enabled);
-        hover_tip("启用 3D 透视总开关");
-        ImGui::Spacing();
-
         ImGui::Checkbox("Survivors", &g_cfg.esp.show_survivors);
-        hover_tip("显示队友 / Bot 信息与状态（被控/倒地/黑白）");
         ImGui::Checkbox("Specials & Bosses", &g_cfg.esp.show_specials);
-        hover_tip("显示特感、Tank 与 Witch");
         ImGui::Checkbox("Common Infected", &g_cfg.esp.show_commons);
-        hover_tip("显示普通感染者简框");
         ImGui::Checkbox("Supplies & Weapons", &g_cfg.esp.show_supplies);
-        hover_tip("显示医疗物资、投掷物与高阶武器刷新点");
-
-        ImGui::Spacing();
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::SliderFloat("##sup_dist", &g_cfg.esp.max_supply_dist, 400.0f, 3500.0f, "Supply Range  %.0f u");
-        hover_tip("物资透视最大距离");
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::SliderFloat("##com_dist", &g_cfg.esp.max_common_dist, 400.0f, 2500.0f, "Common Range  %.0f u");
-        hover_tip("普感透视最大距离");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::SliderFloat("##sup_dist", &g_cfg.esp.max_supply_dist,400,3500,"Supply Range %.0f u");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::SliderFloat("##com_dist", &g_cfg.esp.max_common_dist,400,2500,"Common Range %.0f u");
         end_card();
-
         ImGui::Spacing();
-
-        begin_card("card_world_fx", "WORLD & CAMERA", 162.0f);
-        static const char* kLightModes[] = {"Lighting: Default", "Lighting: Clear Boost", "Lighting: Fullbright"};
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::Combo("##maplight", &g_cfg.esp.map_light_mode, kLightModes, 3);
-        hover_tip("地图高亮：默认 / 去雾增亮（保留层次感）/ 极致全亮 Fullbright");
-
-        ImGui::Checkbox("Override FOV", &g_cfg.esp.override_fov);
-        hover_tip("自定义世界相机视野角（开镜狙击时自动保持缩放）");
-        if (g_cfg.esp.override_fov) {
-            ImGui::SetNextItemWidth(-1.0f);
-            ImGui::SliderFloat("##camfov", &g_cfg.esp.camera_fov, 75.0f, 135.0f, "Camera FOV  %.0f°");
-            hover_tip("主视角广角视野（75°–135°）");
-        }
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::SliderFloat("##vmfov", &g_cfg.esp.viewmodel_fov, 51.0f, 95.0f, "Viewmodel FOV  %.0f°");
-        hover_tip("持枪手臂视野距离（cl_viewmodelfovsurvivor）");
+        begin_card("card_world_fx", "WORLD & CAMERA", 168);
+        static const char* modes[] = {"Lighting: Default","Lighting: Clear Boost","Lighting: Fullbright","Lighting: Cyberpunk Night"};
+        ImGui::SetNextItemWidth(-1);
+        ImGui::Combo("##maplight",&g_cfg.esp.map_light_mode,modes,4);
+        hover_tip("Default / Clear Boost / Fullbright / Cyberpunk Night: darker lighting, no fog, subtle blue-purple edges.");
+        ImGui::Checkbox("Override FOV",&g_cfg.esp.override_fov);
+        ImGui::SetNextItemWidth(-1);
+        ImGui::SliderFloat("##camfov",&g_cfg.esp.camera_fov,75,135,"Camera FOV %.0f deg");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::SliderFloat("##vmfov",&g_cfg.esp.viewmodel_fov,51,95,"Viewmodel FOV %.0f deg");
         end_card();
-
         ImGui::TableNextColumn();
-        begin_card("card_esp_style", "ELEMENTS & COLORS", 412.0f);
-        ImGui::Checkbox("Corner Box", &g_cfg.esp.show_boxes);
-        hover_tip("绘制边角包围盒");
-        ImGui::SameLine(145.0f);
-        ImGui::Checkbox("Health Bar", &g_cfg.esp.show_healthbar);
-        hover_tip("绘制实血与虚血双层血条");
-
-        ImGui::Checkbox("Skeleton", &g_cfg.esp.show_skeletons);
-        hover_tip("绘制实时骨骼线条与头部圆圈");
-        ImGui::SameLine(145.0f);
-        ImGui::Checkbox("Snaplines", &g_cfg.esp.show_snaplines);
-        hover_tip("从屏幕底部绘制射线连接特感与 Boss");
-
-        ImGui::Spacing();
+        begin_card("card_esp_style", "ELEMENTS & COLORS", 416);
+        ImGui::Checkbox("Boxes",&g_cfg.esp.show_boxes);
+        ImGui::SameLine(130);
+        ImGui::Checkbox("Health Bar",&g_cfg.esp.show_healthbar);
+        static const char* boxes[] = {"Corner Glow","Full Rounded Glow","Minimal Bracket"};
+        ImGui::TextUnformatted("Box style");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::Combo("##boxstyle",&g_cfg.esp.box_style,boxes,3);
+        ImGui::Checkbox("Gradient Fill",&g_cfg.esp.box_fill);
+        ImGui::SameLine(130);
+        ImGui::Checkbox("Foot Rings",&g_cfg.esp.foot_rings);
+        hover_tip("Ground rings for Specials, Tank, Witch and pinned Survivors.");
+        ImGui::Checkbox("Skeleton",&g_cfg.esp.show_skeletons);
+        ImGui::SameLine(130);
+        ImGui::Checkbox("Snaplines",&g_cfg.esp.show_snaplines);
         ImGui::Separator();
+        ImGui::ColorEdit4("Survivor",g_cfg.esp.col_survivor,ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(130);
+        ImGui::ColorEdit4("Special",g_cfg.esp.col_special,ImGuiColorEditFlags_NoInputs);
+        ImGui::ColorEdit4("Tank",g_cfg.esp.col_tank,ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(130);
+        ImGui::ColorEdit4("Witch",g_cfg.esp.col_witch,ImGuiColorEditFlags_NoInputs);
+        ImGui::ColorEdit4("Common",g_cfg.esp.col_common,ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(130);
+        ImGui::ColorEdit4("Supply",g_cfg.esp.col_supply,ImGuiColorEditFlags_NoInputs);
         ImGui::Spacing();
-
-        ImGui::ColorEdit4("Survivor", g_cfg.esp.col_survivor, ImGuiColorEditFlags_NoInputs);
-        hover_tip("队友 ESP 颜色");
-        ImGui::SameLine(145.0f);
-        ImGui::ColorEdit4("Special", g_cfg.esp.col_special, ImGuiColorEditFlags_NoInputs);
-        hover_tip("特感 ESP 颜色");
-
-        ImGui::ColorEdit4("Tank", g_cfg.esp.col_tank, ImGuiColorEditFlags_NoInputs);
-        hover_tip("Tank ESP 颜色");
-        ImGui::SameLine(145.0f);
-        ImGui::ColorEdit4("Witch", g_cfg.esp.col_witch, ImGuiColorEditFlags_NoInputs);
-        hover_tip("Witch ESP 颜色");
-
-        ImGui::ColorEdit4("Common", g_cfg.esp.col_common, ImGuiColorEditFlags_NoInputs);
-        hover_tip("普通感染者 ESP 颜色");
-        ImGui::SameLine(145.0f);
-        ImGui::ColorEdit4("Supply", g_cfg.esp.col_supply, ImGuiColorEditFlags_NoInputs);
-        hover_tip("物资与武器 ESP 颜色");
+        ImGui::TextColored(kMutedText,"Health: smooth + damage trail");
+        ImGui::TextColored(kMutedText,"Skeleton: glow + head rings");
         end_card();
-
         ImGui::EndTable();
     }
+    ImGui::PopStyleVar(2);
 }
 
 void render_fx_page() {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(6,4));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(6,3));
     if (ImGui::BeginTable("fx_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextColumn();
         begin_card("card_fx_vis", "VISUAL EFFECTS", 412.0f);
+        ImGui::Checkbox("Kill Beam",&g_cfg.fx.kill_beam);
+        hover_tip("0.55-second neon columns for Special, Tank, Witch and headshot kills.");
+        ImGui::Checkbox("Dynamic Crosshair",&g_cfg.fx.custom_crosshair);
+        ImGui::Checkbox("Velocity HUD",&g_cfg.fx.velocity_hud);
         ImGui::Checkbox("3D Bullet Tracers", &g_cfg.fx.bullet_tracers);
         hover_tip("开火时绘制发光 3D 霓虹激光弹道与命中星芒（自瞄与手动均生效）");
         ImGui::Checkbox("Kill Shockwave & Sparks", &g_cfg.fx.kill_shockwave);
@@ -405,16 +387,14 @@ void render_fx_page() {
         ImGui::Checkbox("Off-Screen Threat Arrows", &g_cfg.fx.offscreen_arrows);
         hover_tip("在准星外圈绘制指向视野外特感/Tank/Witch 的方向预警箭头");
 
-        ImGui::Spacing();
         ImGui::Separator();
-        ImGui::Spacing();
 
         ImGui::Checkbox("Rainbow RGB Mode", &g_cfg.fx.rainbow_mode);
         hover_tip("弹道与击杀特效启用彩虹流光循环配色");
 
         ImGui::ColorEdit4("Tracer Color", g_cfg.fx.col_tracer, ImGuiColorEditFlags_NoInputs);
         hover_tip("3D 激光弹道自定义颜色");
-        ImGui::SameLine(145.0f);
+        ImGui::SameLine(130.0f);
         ImGui::ColorEdit4("Kill FX Color", g_cfg.fx.col_kill, ImGuiColorEditFlags_NoInputs);
         hover_tip("击杀冲击波与粒子自定义主色");
         end_card();
@@ -437,24 +417,24 @@ void render_fx_page() {
         ImGui::Checkbox("Ascending Combo Pitch", &g_cfg.fx.combo_pitch);
         hover_tip("连杀时按五声音阶逐级升调（连杀越爽音调越高）");
 
+        float volume_percent = g_cfg.fx.sound_volume * 100.0f;
         ImGui::SetNextItemWidth(-1.0f);
-        ImGui::SliderFloat("##fx_vol", &g_cfg.fx.sound_volume, 0.10f, 1.00f, "Volume  %.0f%%");
+        if (ImGui::SliderFloat("##fx_vol", &volume_percent, 10.0f, 100.0f, "Volume  %.0f%%",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            g_cfg.fx.sound_volume = volume_percent / 100.0f;
+        }
         hover_tip("击杀音效音量");
 
-        ImGui::Spacing();
         ImGui::Separator();
-        ImGui::Spacing();
 
         ImGui::Checkbox("Mute Gunshots", &g_cfg.fx.mute_gunshots);
         hover_tip("精准屏蔽全部武器开火枪声（保留特感提示音、换弹声与内置击杀音效）");
-        ImGui::SameLine(145.0f);
+        ImGui::SameLine(130.0f);
         ImGui::Checkbox("Local Only", &g_cfg.fx.mute_local_only);
         hover_tip("勾选后仅屏蔽自己的枪声，保留队友枪声");
         ImGui::TextColored(kMutedText, "Sound Hook: %s", g_cfg.stats.sound_hooked ? "ACTIVE" : "OFF");
 
-        ImGui::Spacing();
         ImGui::Separator();
-        ImGui::Spacing();
 
         if (ImGui::Button("Test Kill Sound", ImVec2(126.0f, 28.0f))) {
             fx::play_preview_sound(false);
@@ -466,12 +446,12 @@ void render_fx_page() {
         }
         hover_tip("立刻试听爆头 / 特感 / Boss 终结和弦音效");
 
-        ImGui::Spacing();
-        ImGui::TextWrapped("Built-in 44.1kHz PCM synthesizer (0 external files). Pair Mute Gunshots with Kill Sound for ultra-clean audio feedback.");
+        ImGui::TextWrapped("Built-in kill audio. Rainbow also colors the dynamic crosshair.");
         end_card();
 
         ImGui::EndTable();
     }
+    ImGui::PopStyleVar(2);
 }
 
 void render_movement_page() {
@@ -636,10 +616,16 @@ void render_config_page() {
         ImGui::TextColored(kMutedText, "engine.dll     0x%08X", g_cfg.stats.eng_base);
         ImGui::TextColored(kMutedText, "ClientMode VT  0x%08X", g_cfg.stats.cm_vtable);
         ImGui::TextColored(kMutedText, "D3D9 Device    0x%08X", g_cfg.stats.d3d_device);
-        ImGui::TextColored(kMutedText, "VGUI Surface   0x%08X", g_cfg.stats.surface_inst);
         ImGui::TextColored(kMutedText, "CL_Move        0x%08X (%s)",
                            g_cfg.stats.cl_move_addr,
                            g_cfg.stats.cl_move_hooked ? "OK" : "OFF");
+        ImGui::TextColored(kMutedText, "ESP VM:%d  Act:%d  Surv:%d",
+                           g_cfg.stats.esp_has_vm ? 1 : 0,
+                           g_cfg.stats.esp_actor_count,
+                           g_cfg.stats.esp_survivor_count);
+        ImGui::TextColored(kMutedText, "Aim Trace:%d  Wpn:%s",
+                           g_cfg.stats.aim_trace_ok ? 1 : 0,
+                           g_cfg.stats.aim_wep_class[0] ? g_cfg.stats.aim_wep_class : "-");
         end_card();
 
         ImGui::EndTable();
@@ -706,9 +692,11 @@ void render_watermark(float fps) {
     char text[128]{};
     const int fps_i = std::max(0, static_cast<int>(fps + 0.5f));
     if (g_cfg.stats.in_game) {
-        const char* mode = g_cfg.aim.paused
-            ? "PAUSED"
-            : (g_cfg.aa.enabled ? "RAGE" : (g_cfg.aim.silent ? "SILENT" : "LEGIT"));
+        const char* mode = !g_cfg.aim.enabled
+            ? "AIM OFF"
+            : (g_cfg.aim.paused
+                ? "PAUSED"
+                : (g_cfg.aa.enabled ? "RAGE" : (g_cfg.aim.silent ? "SILENT" : "LEGIT")));
         if (g_cfg.stats.speedhack_active) {
             std::snprintf(text, sizeof(text), "L4D2 Suite  |  %s  |  %.2fx SPD  |  %d fps  |  %.0f u/s",
                           mode, g_cfg.stats.active_speed_factor, fps_i, g_cfg.stats.speed_2d);
@@ -734,9 +722,13 @@ void render_watermark(float fps) {
     const ImVec2 p0(disp_w - pill_w - 16.0f, 14.0f);
     const ImVec2 p1(p0.x + pill_w, p0.y + pill_h);
 
-    dl->AddRectFilled(p0, p1, IM_COL32(13, 18, 28, 224), 5.0f);
+    dl->AddRectFilled(ImVec2(p0.x-3,p0.y+2),ImVec2(p1.x+3,p1.y+4),IM_COL32(0,2,8,75),9);
+    dl->AddRectFilled(p0, p1, IM_COL32(8, 14, 28, 232), 7.0f);
+    dl->AddRectFilledMultiColor(ImVec2(p0.x+5,p0.y+3),ImVec2(p1.x-5,p0.y+10),
+        IM_COL32(65,220,255,18),IM_COL32(185,90,255,18),IM_COL32(185,90,255,0),IM_COL32(65,220,255,0));
     dl->AddRect(p0, p1, IM_COL32(38, 56, 86, 175), 5.0f, 0, 1.0f);
-    dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y), ImVec2(p1.x - 2.0f, p0.y + 2.0f), kAccentU32, 1.0f);
+    dl->AddRectFilledMultiColor(ImVec2(p0.x+6,p0.y),ImVec2(p1.x-6,p0.y+2),
+        IM_COL32(65,225,255,245),IM_COL32(210,85,255,245),IM_COL32(210,85,255,245),IM_COL32(65,225,255,245));
     dl->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y + 1.0f), IM_COL32(232, 240, 250, 245), text);
 }
 
@@ -757,7 +749,8 @@ void render_menu() {
         // Top accent bar + sleek 34px draggable header (native ImGui drag on non-child area)
         constexpr float kHeaderH = 34.0f;
         wdl->AddRectFilled(wpos, ImVec2(wpos.x + wsz.x, wpos.y + kHeaderH), IM_COL32(11, 15, 24, 255));
-        wdl->AddRectFilled(wpos, ImVec2(wpos.x + wsz.x, wpos.y + 2.0f), kAccentU32);
+        wdl->AddRectFilledMultiColor(wpos, ImVec2(wpos.x + wsz.x, wpos.y + 2.0f),
+            IM_COL32(65,225,255,255),IM_COL32(205,85,255,255),IM_COL32(205,85,255,255),IM_COL32(65,225,255,255));
         wdl->AddLine(ImVec2(wpos.x, wpos.y + kHeaderH), ImVec2(wpos.x + wsz.x, wpos.y + kHeaderH),
                      IM_COL32(36, 52, 78, 175), 1.0f);
 

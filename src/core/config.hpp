@@ -1,12 +1,20 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace suite {
@@ -18,13 +26,16 @@ struct EspConfig {
     bool show_commons = false;
     bool show_supplies = true;
     bool show_boxes = true;
+    int box_style = 0;             // 0: Corner Glow, 1: Full Rounded Glow, 2: Minimal Bracket
+    bool box_fill = true;
+    bool foot_rings = true;
     bool show_healthbar = true;
     bool show_skeletons = true;
     bool show_snaplines = true;
     float max_supply_dist = 1800.0f;
     float max_common_dist = 1400.0f;
 
-    int map_light_mode = 1;         // 0: Off, 1: Clear Boost (No Fog + Ambient), 2: Fullbright
+    int map_light_mode = 1;         // 0: Off, 1: Clear Boost (No Fog + Ambient), 2: Fullbright, 3: Cyberpunk Night
     bool override_fov = true;       // Override world camera FOV
     float camera_fov = 105.0f;      // 90 .. 135 deg
     float viewmodel_fov = 68.0f;    // 51 .. 95 deg (cl_viewmodelfovsurvivor)
@@ -132,6 +143,9 @@ struct FxConfig {
     bool mute_gunshots = false;     // Mute weapon gunfire via IEngineSound::EmitSound VMT hook
     bool mute_local_only = false;   // When mute_gunshots is on, only mute local player's own shots
 
+    bool kill_beam = true;
+    bool custom_crosshair = true;
+    bool velocity_hud = true;
     bool bullet_tracers = true;     // 3D glowing neon bullet tracers
     bool kill_shockwave = true;     // 3D expanding shockwave rings + spark burst on kill
     bool kill_tags = true;          // Floating 3D kill/headshot tags
@@ -176,6 +190,11 @@ struct TelemetryState {
     float peak_speed_2d = 0.0f;
     int special_count = 0;
     int common_count = 0;
+    int esp_actor_count = 0;
+    int esp_survivor_count = 0;
+    bool esp_has_vm = false;
+    bool aim_trace_ok = false;
+    char aim_wep_class[32]{};
 
     float weapon_spread_deg = 0.0f;
     float predicted_spread_deg = 0.0f;
@@ -270,6 +289,7 @@ public:
         aa.yaw_mode = 1;
         aa.spin_speed = 37.0f;
         move.speedhack_enabled = true;
+        move.speedhack_always_on = false;
         move.ground_prestrafe = false;
         move.fast_stop = true;
         log("[+] Applied Rage Spinbot preset");
@@ -341,254 +361,275 @@ public:
         return logs_;
     }
 
-    std::filesystem::path config_path(int profile_idx) const {
-        std::filesystem::path dir = dll_dir.empty()
-            ? std::filesystem::current_path()
-            : std::filesystem::path(dll_dir);
-        dir /= "configs";
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        static const char* kNames[3] = {"rage.ini", "legit.ini", "speedrun.ini"};
-        const int idx = (profile_idx >= 0 && profile_idx < 3) ? profile_idx : 0;
-        return dir / kNames[idx];
-    }
-
     bool save(int profile_idx) {
-        const auto p = config_path(profile_idx);
-        std::ofstream f(p);
-        if (!f.is_open()) return false;
-        f << "esp.enabled=" << esp.enabled << "\n"
-          << "esp.survivors=" << esp.show_survivors << "\n"
-          << "esp.specials=" << esp.show_specials << "\n"
-          << "esp.commons=" << esp.show_commons << "\n"
-          << "esp.supplies=" << esp.show_supplies << "\n"
-          << "esp.boxes=" << esp.show_boxes << "\n"
-          << "esp.healthbar=" << esp.show_healthbar << "\n"
-          << "esp.skeletons=" << esp.show_skeletons << "\n"
-          << "esp.snaplines=" << esp.show_snaplines << "\n"
-          << "esp.max_supply_dist=" << esp.max_supply_dist << "\n"
-          << "esp.max_common_dist=" << esp.max_common_dist << "\n"
-          << "esp.map_light=" << esp.map_light_mode << "\n"
-          << "esp.override_fov=" << esp.override_fov << "\n"
-          << "esp.camera_fov=" << esp.camera_fov << "\n"
-          << "esp.vm_fov=" << esp.viewmodel_fov << "\n"
-          << "aim.enabled=" << aim.enabled << "\n"
-          << "aim.silent=" << aim.silent << "\n"
-          << "aim.psilent=" << aim.psilent << "\n"
-          << "aim.auto_fire=" << aim.auto_fire << "\n"
-          << "aim.auto_pistol=" << aim.auto_pistol << "\n"
-          << "aim.on_fire_only=" << aim.on_fire_only << "\n"
-          << "aim.use_alt_key=" << aim.use_alt_key << "\n"
-          << "aim.engine_prediction=" << aim.engine_prediction << "\n"
-          << "aim.no_recoil=" << aim.no_recoil << "\n"
-          << "aim.no_visual_recoil=" << aim.no_visual_recoil << "\n"
-          << "aim.no_spread=" << aim.no_spread << "\n"
-          << "aim.shotgun_cluster=" << aim.shotgun_cluster << "\n"
-          << "aim.melee_aimbot=" << aim.melee_aimbot << "\n"
-          << "aim.auto_reload_instant=" << aim.auto_reload_instant << "\n"
-          << "aim.fast_reload_cancel=" << aim.fast_reload_cancel << "\n"
-          << "aim.shotgun_interrupt=" << aim.shotgun_interrupt_reload << "\n"
-          << "aim.fast_melee_qq=" << aim.fast_melee_qq << "\n"
-          << "aim.force_setup_bones=" << aim.force_setup_bones << "\n"
-          << "aim.multipoint=" << aim.multipoint << "\n"
-          << "aim.multipoint_scale=" << aim.multipoint_scale << "\n"
-          << "aim.autowall=" << aim.autowall << "\n"
-          << "aim.vis_check=" << aim.vis_check << "\n"
-          << "aim.anti_ff=" << aim.anti_friendly_fire << "\n"
-          << "aim.lagcomp=" << aim.lagcomp_align << "\n"
-          << "aim.vel_predict=" << aim.vel_predict << "\n"
-          << "aim.specials=" << aim.target_specials << "\n"
-          << "aim.tank=" << aim.target_tank << "\n"
-          << "aim.witch=" << aim.target_witch << "\n"
-          << "aim.witch_enraged=" << aim.witch_only_enraged << "\n"
-          << "aim.commons=" << aim.target_commons << "\n"
-          << "aim.prio_specials=" << aim.prioritize_specials << "\n"
-          << "aim.rescue_pinned=" << aim.rescue_pinned_first << "\n"
-          << "aim.avoid_boomer=" << aim.avoid_close_boomer << "\n"
-          << "aim.hitbox=" << aim.hitbox_mode << "\n"
-          << "aim.prio_mode=" << aim.priority_mode << "\n"
-          << "aim.fov=" << aim.fov << "\n"
-          << "aim.smooth=" << aim.smooth << "\n"
-          << "aim.max_dist=" << aim.max_dist << "\n"
-          << "aim.draw_fov=" << aim.draw_fov << "\n"
-          << "aim.draw_line=" << aim.draw_target_line << "\n"
-          << "aa.enabled=" << aa.enabled << "\n"
-          << "aa.pitch=" << aa.pitch_mode << "\n"
-          << "aa.yaw=" << aa.yaw_mode << "\n"
-          << "aa.spin_speed=" << aa.spin_speed << "\n"
-          << "aa.jitter=" << aa.jitter_range << "\n"
-          << "aa.fakelag=" << aa.fakelag_choke << "\n"
-          << "aa.thirdperson=" << aa.thirdperson << "\n"
-          << "aa.tp_dist=" << aa.thirdperson_dist << "\n"
-          << "dbg.hitboxes=" << dbg.show_hitboxes << "\n"
-          << "dbg.aim_point=" << dbg.show_aim_point << "\n"
-          << "dbg.aa_indicator=" << dbg.show_aa_indicator << "\n"
-          << "fx.sound=" << fx.sound_enabled << "\n"
-          << "fx.sound_style=" << fx.sound_style << "\n"
-          << "fx.combo_pitch=" << fx.combo_pitch << "\n"
-          << "fx.sound_vol=" << fx.sound_volume << "\n"
-          << "fx.mute_gunshots=" << fx.mute_gunshots << "\n"
-          << "fx.mute_local_only=" << fx.mute_local_only << "\n"
-          << "fx.tracers=" << fx.bullet_tracers << "\n"
-          << "fx.shockwave=" << fx.kill_shockwave << "\n"
-          << "fx.tags=" << fx.kill_tags << "\n"
-          << "fx.hitmarker=" << fx.hitmarker << "\n"
-          << "fx.edge_glow=" << fx.kill_edge_glow << "\n"
-          << "fx.banner=" << fx.kill_banner << "\n"
-          << "fx.arrows=" << fx.offscreen_arrows << "\n"
-          << "fx.rainbow=" << fx.rainbow_mode << "\n"
-          << "move.bhop=" << move.bhop_enabled << "\n"
-          << "move.strafe=" << move.auto_strafe << "\n"
-          << "move.strafe_mode=" << move.strafe_mode << "\n"
-          << "move.crouch_bhop=" << move.crouch_bhop << "\n"
-          << "move.fast_ladder=" << move.fast_ladder << "\n"
-          << "move.anti_slow=" << move.anti_slow << "\n"
-          << "move.ground_prestrafe=" << move.ground_prestrafe << "\n"
-          << "move.fast_stop=" << move.fast_stop << "\n"
-          << "move.edgejump=" << move.edge_jump << "\n"
-          << "move.strafe_aggr=" << move.strafe_aggressiveness << "\n"
-          << "move.speedhack=" << move.speedhack_enabled << "\n"
-          << "move.speedhack_always=" << move.speedhack_always_on << "\n"
-          << "move.speedhack_key=" << move.speedhack_key << "\n"
-          << "move.speedhack_factor=" << move.speedhack_factor << "\n"
-          << "move.airstuck=" << move.airstuck_enabled << "\n"
-          << "move.airstuck_air=" << move.airstuck_air_only << "\n"
-          << "move.airstuck_key=" << move.airstuck_key << "\n"
-          << "radar.enabled=" << radar.enabled << "\n"
-          << "radar.size=" << radar.size_px << "\n"
-          << "radar.range=" << radar.range_units << "\n"
-          << "radar.commons=" << radar.show_commons << "\n"
-          << "radar.supplies=" << radar.show_supplies << "\n"
-          << "radar.alpha=" << radar.bg_alpha << "\n"
-          << "ui.watermark=" << ui.show_watermark << "\n";
-        log("[+] Saved config to %s", p.filename().string().c_str());
+        std::error_code ec;
+        const auto path = config_path(profile_idx, ec);
+        if (ec) return profile_error("resolve", path);
+        const auto dir = path.parent_path();
+        std::filesystem::create_directories(dir, ec);
+        if (ec) return profile_error("create directory for", path);
+
+        // Each writer owns its staging directory until the replacement completes.
+        std::filesystem::path staging;
+        for (int slot = 0; slot < 32; ++slot) {
+            staging = dir / (".profile-save-" + std::to_string(slot));
+            if (std::filesystem::create_directory(staging, ec)) break;
+            if (ec) return profile_error("stage", path);
+            staging.clear();
+        }
+        if (staging.empty()) return profile_error("stage", path);
+
+        const auto temporary = staging / path.filename();
+        std::ofstream file(temporary);
+        file.imbue(std::locale::classic());
+        file << std::setprecision(std::numeric_limits<float>::max_digits10);
+        profile_fields([&](const char* key, const auto& value) {
+            file << key << '=';
+            write_value(file, value);
+            file << '\n';
+        });
+        file.close();
+
+        bool saved = !file.fail();
+        if (saved) {
+            std::filesystem::rename(temporary, path, ec);
+            saved = !ec;
+        }
+        std::filesystem::remove(temporary, ec);
+        std::filesystem::remove(staging, ec);
+
+        if (!saved) return profile_error("save", path);
+        log("[+] Saved config to %s", path.filename().string().c_str());
         return true;
     }
 
     bool load(int profile_idx) {
-        const auto p = config_path(profile_idx);
-        std::ifstream f(p);
-        if (!f.is_open()) return false;
-        std::string line;
-        while (std::getline(f, line)) {
-            const size_t eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            const std::string k = line.substr(0, eq);
-            const std::string v = line.substr(eq + 1);
-            auto as_b = [&]() { return v == "1" || v == "true"; };
-            auto as_i = [&]() { return std::atoi(v.c_str()); };
-            auto as_f = [&]() { return std::strtof(v.c_str(), nullptr); };
+        std::error_code ec;
+        const auto path = config_path(profile_idx, ec);
+        if (ec) return profile_error("resolve", path);
+        std::ifstream file(path);
+        if (!file) return profile_error("open", path);
 
-            if (k == "esp.enabled") esp.enabled = as_b();
-            else if (k == "esp.survivors") esp.show_survivors = as_b();
-            else if (k == "esp.specials") esp.show_specials = as_b();
-            else if (k == "esp.commons") esp.show_commons = as_b();
-            else if (k == "esp.supplies") esp.show_supplies = as_b();
-            else if (k == "esp.boxes") esp.show_boxes = as_b();
-            else if (k == "esp.healthbar") esp.show_healthbar = as_b();
-            else if (k == "esp.skeletons") esp.show_skeletons = as_b();
-            else if (k == "esp.snaplines") esp.show_snaplines = as_b();
-            else if (k == "esp.max_supply_dist") esp.max_supply_dist = as_f();
-            else if (k == "esp.max_common_dist") esp.max_common_dist = as_f();
-            else if (k == "esp.map_light") esp.map_light_mode = as_i();
-            else if (k == "esp.override_fov") esp.override_fov = as_b();
-            else if (k == "esp.camera_fov") esp.camera_fov = as_f();
-            else if (k == "esp.vm_fov") esp.viewmodel_fov = as_f();
-            else if (k == "aim.enabled") aim.enabled = as_b();
-            else if (k == "aim.silent") aim.silent = as_b();
-            else if (k == "aim.psilent") aim.psilent = as_b();
-            else if (k == "aim.auto_fire") aim.auto_fire = as_b();
-            else if (k == "aim.auto_pistol") aim.auto_pistol = as_b();
-            else if (k == "aim.on_fire_only") aim.on_fire_only = as_b();
-            else if (k == "aim.use_alt_key") aim.use_alt_key = as_b();
-            else if (k == "aim.engine_prediction") aim.engine_prediction = as_b();
-            else if (k == "aim.no_recoil") aim.no_recoil = as_b();
-            else if (k == "aim.no_visual_recoil") aim.no_visual_recoil = as_b();
-            else if (k == "aim.no_spread") aim.no_spread = as_b();
-            else if (k == "aim.shotgun_cluster") aim.shotgun_cluster = as_b();
-            else if (k == "aim.melee_aimbot") aim.melee_aimbot = as_b();
-            else if (k == "aim.auto_reload_instant") aim.auto_reload_instant = as_b();
-            else if (k == "aim.fast_reload_cancel") aim.fast_reload_cancel = as_b();
-            else if (k == "aim.shotgun_interrupt") aim.shotgun_interrupt_reload = as_b();
-            else if (k == "aim.fast_melee_qq") aim.fast_melee_qq = as_b();
-            else if (k == "aim.force_setup_bones") aim.force_setup_bones = as_b();
-            else if (k == "aim.multipoint") aim.multipoint = as_b();
-            else if (k == "aim.multipoint_scale") aim.multipoint_scale = as_f();
-            else if (k == "aim.autowall") aim.autowall = as_b();
-            else if (k == "aim.vis_check") aim.vis_check = as_b();
-            else if (k == "aim.anti_ff") aim.anti_friendly_fire = as_b();
-            else if (k == "aim.lagcomp") aim.lagcomp_align = as_b();
-            else if (k == "aim.vel_predict") aim.vel_predict = as_b();
-            else if (k == "aim.specials") aim.target_specials = as_b();
-            else if (k == "aim.tank") aim.target_tank = as_b();
-            else if (k == "aim.witch") aim.target_witch = as_b();
-            else if (k == "aim.witch_enraged") aim.witch_only_enraged = as_b();
-            else if (k == "aim.commons") aim.target_commons = as_b();
-            else if (k == "aim.prio_specials") aim.prioritize_specials = as_b();
-            else if (k == "aim.rescue_pinned") aim.rescue_pinned_first = as_b();
-            else if (k == "aim.avoid_boomer") aim.avoid_close_boomer = as_b();
-            else if (k == "aim.hitbox") aim.hitbox_mode = as_i();
-            else if (k == "aim.prio_mode") aim.priority_mode = as_i();
-            else if (k == "aim.fov") aim.fov = as_f();
-            else if (k == "aim.smooth") aim.smooth = as_f();
-            else if (k == "aim.max_dist") aim.max_dist = as_f();
-            else if (k == "aim.draw_fov") aim.draw_fov = as_b();
-            else if (k == "aim.draw_line") aim.draw_target_line = as_b();
-            else if (k == "aa.enabled") aa.enabled = as_b();
-            else if (k == "aa.pitch") aa.pitch_mode = as_i();
-            else if (k == "aa.yaw") aa.yaw_mode = as_i();
-            else if (k == "aa.spin_speed") aa.spin_speed = as_f();
-            else if (k == "aa.jitter") aa.jitter_range = as_f();
-            else if (k == "aa.fakelag") aa.fakelag_choke = as_i();
-            else if (k == "aa.thirdperson") aa.thirdperson = as_b();
-            else if (k == "aa.tp_dist") aa.thirdperson_dist = as_f();
-            else if (k == "dbg.hitboxes") dbg.show_hitboxes = as_b();
-            else if (k == "dbg.aim_point") dbg.show_aim_point = as_b();
-            else if (k == "dbg.aa_indicator") dbg.show_aa_indicator = as_b();
-            else if (k == "fx.sound") fx.sound_enabled = as_b();
-            else if (k == "fx.sound_style") fx.sound_style = as_i();
-            else if (k == "fx.combo_pitch") fx.combo_pitch = as_b();
-            else if (k == "fx.sound_vol") fx.sound_volume = as_f();
-            else if (k == "fx.mute_gunshots") fx.mute_gunshots = as_b();
-            else if (k == "fx.mute_local_only") fx.mute_local_only = as_b();
-            else if (k == "fx.tracers") fx.bullet_tracers = as_b();
-            else if (k == "fx.shockwave") fx.kill_shockwave = as_b();
-            else if (k == "fx.tags") fx.kill_tags = as_b();
-            else if (k == "fx.hitmarker") fx.hitmarker = as_b();
-            else if (k == "fx.edge_glow") fx.kill_edge_glow = as_b();
-            else if (k == "fx.banner") fx.kill_banner = as_b();
-            else if (k == "fx.arrows") fx.offscreen_arrows = as_b();
-            else if (k == "fx.rainbow") fx.rainbow_mode = as_b();
-            else if (k == "move.bhop") move.bhop_enabled = as_b();
-            else if (k == "move.strafe") move.auto_strafe = as_b();
-            else if (k == "move.strafe_mode") move.strafe_mode = as_i();
-            else if (k == "move.crouch_bhop") move.crouch_bhop = as_b();
-            else if (k == "move.fast_ladder") move.fast_ladder = as_b();
-            else if (k == "move.anti_slow") move.anti_slow = as_b();
-            else if (k == "move.ground_prestrafe") move.ground_prestrafe = as_b();
-            else if (k == "move.fast_stop") move.fast_stop = as_b();
-            else if (k == "move.edgejump") move.edge_jump = as_b();
-            else if (k == "move.strafe_aggr") move.strafe_aggressiveness = as_f();
-            else if (k == "move.speedhack") move.speedhack_enabled = as_b();
-            else if (k == "move.speedhack_always") move.speedhack_always_on = as_b();
-            else if (k == "move.speedhack_key") move.speedhack_key = as_i();
-            else if (k == "move.speedhack_factor") move.speedhack_factor = as_f();
-            else if (k == "move.airstuck") move.airstuck_enabled = as_b();
-            else if (k == "move.airstuck_air") move.airstuck_air_only = as_b();
-            else if (k == "move.airstuck_key") move.airstuck_key = as_i();
-            else if (k == "radar.enabled") radar.enabled = as_b();
-            else if (k == "radar.size") radar.size_px = as_f();
-            else if (k == "radar.range") radar.range_units = as_f();
-            else if (k == "radar.commons") radar.show_commons = as_b();
-            else if (k == "radar.supplies") radar.show_supplies = as_b();
-            else if (k == "radar.alpha") radar.bg_alpha = as_f();
-            else if (k == "ui.watermark") ui.show_watermark = as_b();
+        std::unordered_map<std::string, std::string> values;
+        std::string line;
+        while (std::getline(file, line)) {
+            std::string_view entry = line;
+            if (entry.starts_with("\xEF\xBB\xBF")) entry.remove_prefix(3);
+            entry = trim(entry);
+            if (entry.empty() || entry.front() == '#' || entry.front() == ';') continue;
+            const auto eq = entry.find('=');
+            if (eq == std::string_view::npos) continue;
+            values.insert_or_assign(std::string(trim(entry.substr(0, eq))),
+                                    std::string(trim(entry.substr(eq + 1))));
         }
-        log("[+] Loaded config %s", p.filename().string().c_str());
+        if (file.bad() || !file.eof()) return profile_error("read", path);
+
+        int invalid_values = 0;
+        profile_fields([&](const char* key, auto& value) {
+            const auto found = values.find(key);
+            if (found != values.end() && !parse_value(found->second, value)) ++invalid_values;
+        });
+        if (invalid_values) {
+            log("[!] Ignored %d invalid value(s) in %s", invalid_values, path.filename().string().c_str());
+        }
+        log("[+] Loaded config %s", path.filename().string().c_str());
         return true;
     }
 
 private:
+    std::filesystem::path config_path(int profile_idx, std::error_code& ec) const {
+        const auto dir = dll_dir.empty()
+            ? std::filesystem::current_path(ec)
+            : std::filesystem::path(dll_dir);
+        static constexpr const char* names[] = {"rage.ini", "legit.ini", "speedrun.ini"};
+        const int index = profile_idx >= 0 && profile_idx < 3 ? profile_idx : 0;
+        return dir / "configs" / names[index];
+    }
+
+    bool profile_error(const char* action, const std::filesystem::path& path) {
+        log("[-] Failed to %s config %s", action, path.filename().string().c_str());
+        return false;
+    }
+
+    static std::string_view trim(std::string_view text) {
+        constexpr std::string_view whitespace = " \t\r\n";
+        const auto first = text.find_first_not_of(whitespace);
+        if (first == std::string_view::npos) return {};
+        return text.substr(first, text.find_last_not_of(whitespace) - first + 1);
+    }
+
+    static bool parse_value(std::string_view text, bool& value) {
+        if (text == "1" || text == "true") {
+            value = true;
+        } else if (text == "0" || text == "false") {
+            value = false;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    template <typename Number>
+    static bool parse_value(std::string_view text, Number& value) {
+        if (text.starts_with('+')) {
+            text.remove_prefix(1);
+            if (text.starts_with('-')) return false;
+        }
+        if (text.empty()) return false;
+        Number parsed{};
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, parsed);
+        if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(parsed)) return false;
+        value = parsed;
+        return true;
+    }
+
+    static bool parse_value(std::string_view text, float (&value)[4]) {
+        float parsed[4]{};
+        for (int i = 0; i < 4; ++i) {
+            const auto comma = text.find(',');
+            if ((comma == std::string_view::npos) != (i == 3)) return false;
+            if (!parse_value(trim(text.substr(0, comma)), parsed[i]) ||
+                parsed[i] < 0.0f || parsed[i] > 1.0f) {
+                return false;
+            }
+            if (comma != std::string_view::npos) text.remove_prefix(comma + 1);
+        }
+        for (int i = 0; i < 4; ++i) value[i] = parsed[i];
+        return true;
+    }
+
+    template <typename Value>
+    static void write_value(std::ostream& file, const Value& value) {
+        file << value;
+    }
+
+    static void write_value(std::ostream& file, const float (&rgba)[4]) {
+        file << rgba[0] << ',' << rgba[1] << ',' << rgba[2] << ',' << rgba[3];
+    }
+
+    template <typename Field>
+    void profile_fields(Field&& field) {
+        field("esp.enabled", esp.enabled);
+        field("esp.survivors", esp.show_survivors);
+        field("esp.specials", esp.show_specials);
+        field("esp.commons", esp.show_commons);
+        field("esp.supplies", esp.show_supplies);
+        field("esp.boxes", esp.show_boxes);
+        field("esp.box_style", esp.box_style);
+        field("esp.box_fill", esp.box_fill);
+        field("esp.foot_rings", esp.foot_rings);
+        field("esp.healthbar", esp.show_healthbar);
+        field("esp.skeletons", esp.show_skeletons);
+        field("esp.snaplines", esp.show_snaplines);
+        field("esp.max_supply_dist", esp.max_supply_dist);
+        field("esp.max_common_dist", esp.max_common_dist);
+        field("esp.map_light", esp.map_light_mode);
+        field("esp.override_fov", esp.override_fov);
+        field("esp.camera_fov", esp.camera_fov);
+        field("esp.vm_fov", esp.viewmodel_fov);
+        field("esp.color_survivor", esp.col_survivor);
+        field("esp.color_special", esp.col_special);
+        field("esp.color_tank", esp.col_tank);
+        field("esp.color_witch", esp.col_witch);
+        field("esp.color_common", esp.col_common);
+        field("esp.color_supply", esp.col_supply);
+        field("aim.enabled", aim.enabled);
+        field("aim.silent", aim.silent);
+        field("aim.psilent", aim.psilent);
+        field("aim.auto_fire", aim.auto_fire);
+        field("aim.auto_pistol", aim.auto_pistol);
+        field("aim.on_fire_only", aim.on_fire_only);
+        field("aim.use_alt_key", aim.use_alt_key);
+        field("aim.engine_prediction", aim.engine_prediction);
+        field("aim.no_recoil", aim.no_recoil);
+        field("aim.no_visual_recoil", aim.no_visual_recoil);
+        field("aim.no_spread", aim.no_spread);
+        field("aim.shotgun_cluster", aim.shotgun_cluster);
+        field("aim.melee_aimbot", aim.melee_aimbot);
+        field("aim.auto_reload_instant", aim.auto_reload_instant);
+        field("aim.fast_reload_cancel", aim.fast_reload_cancel);
+        field("aim.shotgun_interrupt", aim.shotgun_interrupt_reload);
+        field("aim.fast_melee_qq", aim.fast_melee_qq);
+        field("aim.force_setup_bones", aim.force_setup_bones);
+        field("aim.multipoint", aim.multipoint);
+        field("aim.multipoint_scale", aim.multipoint_scale);
+        field("aim.autowall", aim.autowall);
+        field("aim.vis_check", aim.vis_check);
+        field("aim.anti_ff", aim.anti_friendly_fire);
+        field("aim.lagcomp", aim.lagcomp_align);
+        field("aim.vel_predict", aim.vel_predict);
+        field("aim.specials", aim.target_specials);
+        field("aim.tank", aim.target_tank);
+        field("aim.witch", aim.target_witch);
+        field("aim.witch_enraged", aim.witch_only_enraged);
+        field("aim.commons", aim.target_commons);
+        field("aim.prio_specials", aim.prioritize_specials);
+        field("aim.rescue_pinned", aim.rescue_pinned_first);
+        field("aim.avoid_boomer", aim.avoid_close_boomer);
+        field("aim.hitbox", aim.hitbox_mode);
+        field("aim.prio_mode", aim.priority_mode);
+        field("aim.fov", aim.fov);
+        field("aim.smooth", aim.smooth);
+        field("aim.max_dist", aim.max_dist);
+        field("aim.draw_fov", aim.draw_fov);
+        field("aim.draw_line", aim.draw_target_line);
+        field("aa.enabled", aa.enabled);
+        field("aa.pitch", aa.pitch_mode);
+        field("aa.yaw", aa.yaw_mode);
+        field("aa.spin_speed", aa.spin_speed);
+        field("aa.jitter", aa.jitter_range);
+        field("aa.fakelag", aa.fakelag_choke);
+        field("aa.thirdperson", aa.thirdperson);
+        field("aa.tp_dist", aa.thirdperson_dist);
+        field("dbg.hitboxes", dbg.show_hitboxes);
+        field("dbg.aim_point", dbg.show_aim_point);
+        field("dbg.aa_indicator", dbg.show_aa_indicator);
+        field("fx.sound", fx.sound_enabled);
+        field("fx.sound_style", fx.sound_style);
+        field("fx.combo_pitch", fx.combo_pitch);
+        field("fx.sound_vol", fx.sound_volume);
+        field("fx.mute_gunshots", fx.mute_gunshots);
+        field("fx.mute_local_only", fx.mute_local_only);
+        field("fx.kill_beam", fx.kill_beam);
+        field("fx.custom_crosshair", fx.custom_crosshair);
+        field("fx.velocity_hud", fx.velocity_hud);
+        field("fx.tracers", fx.bullet_tracers);
+        field("fx.shockwave", fx.kill_shockwave);
+        field("fx.tags", fx.kill_tags);
+        field("fx.hitmarker", fx.hitmarker);
+        field("fx.edge_glow", fx.kill_edge_glow);
+        field("fx.banner", fx.kill_banner);
+        field("fx.arrows", fx.offscreen_arrows);
+        field("fx.rainbow", fx.rainbow_mode);
+        field("fx.color_tracer", fx.col_tracer);
+        field("fx.color_kill", fx.col_kill);
+        field("move.bhop", move.bhop_enabled);
+        field("move.strafe", move.auto_strafe);
+        field("move.strafe_mode", move.strafe_mode);
+        field("move.crouch_bhop", move.crouch_bhop);
+        field("move.fast_ladder", move.fast_ladder);
+        field("move.anti_slow", move.anti_slow);
+        field("move.ground_prestrafe", move.ground_prestrafe);
+        field("move.fast_stop", move.fast_stop);
+        field("move.edgejump", move.edge_jump);
+        field("move.strafe_aggr", move.strafe_aggressiveness);
+        field("move.speedhack", move.speedhack_enabled);
+        field("move.speedhack_always", move.speedhack_always_on);
+        field("move.speedhack_key", move.speedhack_key);
+        field("move.speedhack_factor", move.speedhack_factor);
+        field("move.airstuck", move.airstuck_enabled);
+        field("move.airstuck_air", move.airstuck_air_only);
+        field("move.airstuck_key", move.airstuck_key);
+        field("radar.enabled", radar.enabled);
+        field("radar.size", radar.size_px);
+        field("radar.range", radar.range_units);
+        field("radar.commons", radar.show_commons);
+        field("radar.supplies", radar.show_supplies);
+        field("radar.alpha", radar.bg_alpha);
+        field("ui.watermark", ui.show_watermark);
+    }
+
     std::mutex log_mtx_;
     std::vector<std::string> logs_;
 };

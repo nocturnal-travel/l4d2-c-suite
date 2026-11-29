@@ -66,42 +66,84 @@ $dllSources = @(
     (Join-Path $root "src\main.cpp")
 )
 
-$relDir = Join-Path $root "release"
-$stageDir = Join-Path $relDir "L4D2-Suite-v2.4-win32"
-if ($Package) {
-    if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
-    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-    $outDll = Join-Path $stageDir "l4d2_suite.dll"
-    $outExe = Join-Path $stageDir "l4d2_injector.exe"
-} else {
-    $outDll = Join-Path $root "l4d2_suite.dll"
-    $outExe = Join-Path $root "l4d2_injector.exe"
+function Move-BuildArtifact {
+    param([string]$Source, [string]$Destination)
+
+    if ([IO.File]::Exists($Destination)) {
+        [IO.File]::Replace($Source, $Destination, [NullString]::Value)
+    } else {
+        [IO.File]::Move($Source, $Destination)
+    }
 }
 
-Write-Host "[*] Building l4d2_suite.dll ..."
-& $gxx @commonFlags -shared -I$imgui -I$root @dllSources -o $outDll -ld3d9 -lgdi32 -limm32 -ldwmapi -lwinmm
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+function Publish-RootBinary {
+    param([string]$Source, [string]$Destination)
 
-Write-Host "[*] Building l4d2_injector.exe ..."
-& $gxx @commonFlags -municode (Join-Path $root "src\injector.cpp") -o $outExe
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $pending = "$Source.publish"
+    try {
+        # Windows can rename a loaded image, so check that it permits writes first.
+        if ([IO.File]::Exists($Destination)) {
+            $output = [IO.File]::Open($Destination, [IO.FileMode]::Open, [IO.FileAccess]::Write,
+                                      ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            $output.Dispose()
+        }
+        [IO.File]::Copy($Source, $pending)
+        Move-BuildArtifact -Source $pending -Destination $Destination
+        return $true
+    } catch {
+        Write-Warning "Could not update $Destination. $($_.Exception.Message)"
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue
+    }
+}
 
-Write-Host "[+] Build succeeded:"
-Get-Item $outDll, $outExe | Select-Object Name, Length, LastWriteTime
+$relDir = Join-Path $root "release"
+$stageDir = Join-Path $relDir ("build-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+$outDll = Join-Path $stageDir "l4d2_suite.dll"
+$outExe = Join-Path $stageDir "l4d2_injector.exe"
+$keepStage = $false
 
-if ($Package) {
-    $zipPath = Join-Path $relDir "L4D2-Suite-v2.4-win32.zip"
-    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+try {
+    Write-Host "[*] Building l4d2_suite.dll ..."
+    & $gxx @commonFlags -shared -I$imgui -I$root @dllSources -o $outDll -ld3d9 -lgdi32 -limm32 -ldwmapi -lwinmm
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Copy-Item (Join-Path $root "README.md"), (Join-Path $root "LICENSE") -Destination $stageDir
-    Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath
+    Write-Host "[*] Building l4d2_injector.exe ..."
+    & $gxx @commonFlags -municode (Join-Path $root "src\injector.cpp") -o $outExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    # Also refresh root binaries if not locked by a running game process
-    try { Copy-Item $outDll (Join-Path $root "l4d2_suite.dll") -Force -ErrorAction Stop } catch { Write-Host "[!] Skipped overwriting root l4d2_suite.dll (file is currently loaded by left4dead2.exe)" }
-    try { Copy-Item $outExe (Join-Path $root "l4d2_injector.exe") -Force -ErrorAction Stop } catch {}
+    $builtFiles = Get-Item -LiteralPath $outDll, $outExe
+    $keepStage = $true
+    Write-Host "[+] Build succeeded:"
+    $builtFiles | Select-Object Name, Length, LastWriteTime
 
-    Remove-Item -Recurse -Force $stageDir
+    if ($Package) {
+        $zipName = "L4D2-Suite-v2.4-win32.zip"
+        $zipPath = Join-Path $relDir $zipName
+        $pendingZip = Join-Path $stageDir $zipName
+        $packageFiles = @($outDll, $outExe, (Join-Path $root "README.md"), (Join-Path $root "LICENSE"))
+        Compress-Archive -LiteralPath $packageFiles -DestinationPath $pendingZip
+        Move-BuildArtifact -Source $pendingZip -Destination $zipPath
 
-    Write-Host "[+] Release archive created:"
-    Get-Item $zipPath | Select-Object Name, Length, LastWriteTime
+        Write-Host "[+] Release archive created:"
+        Get-Item -LiteralPath $zipPath | Select-Object Name, Length, LastWriteTime
+    }
+
+    $rootDll = Join-Path $root "l4d2_suite.dll"
+    $rootExe = Join-Path $root "l4d2_injector.exe"
+    if ((Publish-RootBinary -Source $outDll -Destination $rootDll) -and
+        (Publish-RootBinary -Source $outExe -Destination $rootExe)) {
+        $keepStage = $false
+    }
+} finally {
+    if ($keepStage) {
+        Write-Warning "New binaries are available in $stageDir"
+    } else {
+        Get-ChildItem -LiteralPath $stageDir -File | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName
+        }
+        Remove-Item -LiteralPath $stageDir
+    }
 }

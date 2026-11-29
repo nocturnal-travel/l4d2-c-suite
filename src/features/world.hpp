@@ -234,9 +234,16 @@ public:
 
         g_cfg.stats.special_count = snap.special_count;
         g_cfg.stats.common_count = snap.common_count;
+        int surv_cnt = 0;
+        for (const auto& a : snap.actors) {
+            if (a.kind == ActorKind::Survivor) ++surv_cnt;
+        }
+        g_cfg.stats.esp_actor_count = static_cast<int>(snap.actors.size());
+        g_cfg.stats.esp_survivor_count = surv_cnt;
         if (want_vm) {
             snap.has_view_matrix = g_sdk.read_view_matrix(snap.view_matrix);
         }
+        g_cfg.stats.esp_has_vm = snap.has_view_matrix;
     }
 
 private:

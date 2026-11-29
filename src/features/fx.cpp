@@ -61,6 +61,12 @@ struct Shockwave {
     bool double_ring = false;
 };
 
+struct KillBeam {
+    Vec3 pos{};
+    float age = 0;
+    ImU32 color = 0;
+};
+
 struct SparkParticle {
     Vec3 pos{};
     Vec3 prev_pos{};
@@ -108,6 +114,9 @@ uintptr_t g_last_shot_ent = 0;
 SteadyClock::time_point g_last_fire_tp{};
 
 // Active render FX pools
+std::vector<KillBeam> g_beams;
+float g_display_speed = 0;
+float g_crosshair_gap = 5;
 std::vector<ActiveTracer> g_tracers;
 std::vector<Shockwave> g_shockwaves;
 std::vector<SparkParticle> g_particles;
@@ -160,13 +169,13 @@ ImU32 float4_to_u32(const float c[4], float alpha_mul = 1.0f) noexcept {
 
 bool world_to_screen_pt(const Matrix4x4& vm, const Vec3& wpos, float width, float height, Vec2& out) noexcept {
     const float w = vm.m[3][0] * wpos.x + vm.m[3][1] * wpos.y + vm.m[3][2] * wpos.z + vm.m[3][3];
-    if (w < 0.05f) return false;
+    if (!std::isfinite(w) || w < 0.05f || !std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0) return false;
     const float x = vm.m[0][0] * wpos.x + vm.m[0][1] * wpos.y + vm.m[0][2] * wpos.z + vm.m[0][3];
     const float y = vm.m[1][0] * wpos.x + vm.m[1][1] * wpos.y + vm.m[1][2] * wpos.z + vm.m[1][3];
     const float inv_w = 1.0f / w;
     out.x = (width * 0.5f) * (1.0f + x * inv_w);
     out.y = (height * 0.5f) * (1.0f - y * inv_w);
-    return true;
+    return std::isfinite(out.x) && std::isfinite(out.y);
 }
 
 void ensure_audio_cache() noexcept {
@@ -231,6 +240,10 @@ void spawn_kill_fx(const Vec3& pos, const Vec3& head, int kind, const char* labe
         fx_col = IM_COL32(255, 128, 36, 255);
     }
 
+    if (g_cfg.fx.kill_beam && is_crit && pos.is_finite()) {
+        if (g_beams.size() >= 24) g_beams.erase(g_beams.begin());
+        g_beams.push_back({pos, 0, fx_col});
+    }
     g_edge_flash_age = 0.0f;
     g_edge_flash_col = fx_col;
 
@@ -310,6 +323,9 @@ void clear_runtime_state() noexcept {
         g_pending_tracers.clear();
         g_last_shot_ent = 0;
     }
+    g_beams.clear();
+    g_display_speed = 0;
+    g_crosshair_gap = 5;
     g_tracers.clear();
     g_shockwaves.clear();
     g_particles.clear();
@@ -516,10 +532,11 @@ std::vector<uint8_t> build_wav_pcm16(int style, int combo_step,
 bool project_clipped_segment(const Matrix4x4& vm, const Vec3& a, const Vec3& b,
                              float width, float height,
                              Vec2& out_a, Vec2& out_b) noexcept {
+    if (!a.is_finite() || !b.is_finite() || !std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0) return false;
     constexpr float kNearW = 0.1f;
     const float wa = vm.m[3][0] * a.x + vm.m[3][1] * a.y + vm.m[3][2] * a.z + vm.m[3][3];
     const float wb = vm.m[3][0] * b.x + vm.m[3][1] * b.y + vm.m[3][2] * b.z + vm.m[3][3];
-    if (wa < kNearW && wb < kNearW) return false;
+    if (!std::isfinite(wa) || !std::isfinite(wb) || (wa < kNearW && wb < kNearW)) return false;
 
     Vec3 pa = a;
     Vec3 pb = b;
@@ -531,8 +548,24 @@ bool project_clipped_segment(const Matrix4x4& vm, const Vec3& a, const Vec3& b,
         pb = b + (a - b) * t;
     }
 
-    return world_to_screen_pt(vm, pa, width, height, out_a) &&
-           world_to_screen_pt(vm, pb, width, height, out_b);
+    if (!world_to_screen_pt(vm, pa, width, height, out_a) ||
+        !world_to_screen_pt(vm, pb, width, height, out_b)) return false;
+    // Liang-Barsky screen clipping also bounds geometry when a near-plane crossing
+    // projects thousands of pixels beyond a screen edge. Use doubles for deltas.
+    double lo = 0, hi = 1;
+    const double dx = static_cast<double>(out_b.x)-out_a.x, dy = static_cast<double>(out_b.y)-out_a.y;
+    auto clip = [&](double p, double q) {
+        if (p == 0) return q >= 0;
+        const double r = q/p;
+        if (p < 0) { if (r > hi) return false; lo = std::max(lo,r); }
+        else { if (r < lo) return false; hi = std::min(hi,r); }
+        return true;
+    };
+    if (!clip(-dx,out_a.x) || !clip(dx,width-out_a.x) || !clip(-dy,out_a.y) || !clip(dy,height-out_a.y)) return false;
+    const Vec2 base = out_a;
+    out_a = {static_cast<float>(base.x+lo*dx),static_cast<float>(base.y+lo*dy)};
+    out_b = {static_cast<float>(base.x+hi*dx),static_cast<float>(base.y+hi*dy)};
+    return std::isfinite(out_a.x) && std::isfinite(out_a.y) && std::isfinite(out_b.x) && std::isfinite(out_b.y);
 }
 
 void on_bullet_fired(const Vec3& start_pos, const Vec3& end_pos,
@@ -559,10 +592,20 @@ void shutdown() noexcept {
     clear_runtime_state();
 }
 
+void render_atmosphere(ImDrawList* dl, bool in_game, float width, float height) noexcept {
+    if (!dl || !in_game || g_cfg.esp.map_light_mode != 3 || !std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0) return;
+    const float edge = std::min(width,height)*0.13f;
+    const ImU32 blue = IM_COL32(14,22,65,38), purple = IM_COL32(37,12,65,32), clear = IM_COL32(12,16,40,0);
+    dl->AddRectFilledMultiColor(ImVec2(0,0),ImVec2(width,edge),blue,purple,clear,clear);
+    dl->AddRectFilledMultiColor(ImVec2(0,height-edge),ImVec2(width,height),clear,clear,purple,blue);
+    dl->AddRectFilledMultiColor(ImVec2(0,0),ImVec2(edge,height),blue,clear,clear,blue);
+    dl->AddRectFilledMultiColor(ImVec2(width-edge,0),ImVec2(width,height),clear,purple,purple,clear);
+}
+
 void update_and_render(ImDrawList* dl, const Matrix4x4* vm,
                        const Vec3& local_origin, float local_yaw,
                        bool in_game, float width, float height) noexcept {
-    if (!in_game || !dl) {
+    if (!in_game || !dl || !std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0) {
         if (g_counters_init || !g_tracked.empty() || !g_tracers.empty()) {
             clear_runtime_state();
         }
@@ -582,10 +625,12 @@ void update_and_render(ImDrawList* dl, const Matrix4x4* vm,
     // 1. Drain bullet tracers queued by CreateMove
     uintptr_t recent_shot_ent = 0;
     bool fired_recently = false;
+    float fire_age = 99;
     {
         std::lock_guard<std::mutex> lk(g_pending_mtx);
         recent_shot_ent = g_last_shot_ent;
-        fired_recently = std::chrono::duration<float>(now - g_last_fire_tp).count() < 1.35f;
+        fire_age = std::chrono::duration<float>(now - g_last_fire_tp).count();
+        fired_recently = fire_age < 1.35f;
         for (const auto& pt : g_pending_tracers) {
             if (g_tracers.size() >= 36) g_tracers.erase(g_tracers.begin());
             ActiveTracer tr{};
@@ -600,7 +645,7 @@ void update_and_render(ImDrawList* dl, const Matrix4x4* vm,
     }
 
     // 2. Poll local player kill counters & scan live enemy slots for exact 3D death locations
-    const bool any_kill_fx = g_cfg.fx.sound_enabled || g_cfg.fx.kill_shockwave || g_cfg.fx.kill_tags ||
+    const bool any_kill_fx = g_cfg.fx.kill_beam || g_cfg.fx.sound_enabled || g_cfg.fx.kill_shockwave || g_cfg.fx.kill_tags ||
                              g_cfg.fx.hitmarker || g_cfg.fx.kill_edge_glow || g_cfg.fx.kill_banner ||
                              g_cfg.fx.offscreen_arrows;
     if (any_kill_fx) {
@@ -745,6 +790,92 @@ void update_and_render(ImDrawList* dl, const Matrix4x4* vm,
     if (g_hitmarker_age < 2.0f) g_hitmarker_age += dt;
     if (g_edge_flash_age < 2.0f) g_edge_flash_age += dt;
 
+    // A capped 0.55-second light column: several world-space ribbons taper
+    // upwards, giving a real volume silhouette at oblique viewing angles.
+    for (size_t i=0; i<g_beams.size();) {
+        auto& beam = g_beams[i];
+        beam.age += dt;
+        if (!g_cfg.fx.kill_beam || beam.age >= 0.55f) {
+            g_beams.erase(g_beams.begin()+static_cast<ptrdiff_t>(i)); continue;
+        }
+        if (vm) {
+            const float progress = beam.age/0.55f;
+            const float fade = std::sin(std::min(progress*7.0f, kPi*0.5f))*(1-progress)*(1-progress);
+            const float rise = 110+100*std::min(progress*4,1.0f);
+            const float facing = deg2rad(local_yaw)+kPi*0.5f;
+            for (int layer=3; layer>=0; --layer) {
+                const float half = 1.5f + layer*4.5f;
+                for (int band=0; band<6; ++band) {
+                    const float u = band/6.0f, v = (band+1)/6.0f;
+                    const Vec3 p{beam.pos.x,beam.pos.y,beam.pos.z+rise*u};
+                    const Vec3 q{beam.pos.x,beam.pos.y,beam.pos.z+rise*v};
+                    const Vec3 side{std::cos(facing)*half,std::sin(facing)*half,0};
+                    Vec2 a{},b{},c{},d{};
+                    // Reject near-plane quads; clipped core remains safe and continuous.
+                    if (world_to_screen_pt(*vm,p-side,width,height,a) && world_to_screen_pt(*vm,p+side,width,height,b) &&
+                        world_to_screen_pt(*vm,q+side*0.45f,width,height,c) && world_to_screen_pt(*vm,q-side*0.45f,width,height,d) &&
+                        a.x>=0 && a.x<=width && b.x>=0 && b.x<=width && c.x>=0 && c.x<=width && d.x>=0 && d.x<=width &&
+                        a.y>=0 && a.y<=height && b.y>=0 && b.y<=height && c.y>=0 && c.y<=height && d.y>=0 && d.y<=height)
+                        dl->AddQuadFilled(ImVec2(a.x,a.y),ImVec2(b.x,b.y),ImVec2(c.x,c.y),ImVec2(d.x,d.y),
+                            with_alpha(beam.color,fade*(1-u)*(layer==0 ? 0.32f : 0.07f)));
+                }
+            }
+            Vec2 a{},b{};
+            if (project_clipped_segment(*vm,beam.pos,beam.pos+Vec3{0,0,rise},width,height,a,b)) {
+                dl->AddLine(ImVec2(a.x,a.y),ImVec2(b.x,b.y),with_alpha(beam.color,fade*0.25f),8);
+                dl->AddLine(ImVec2(a.x,a.y),ImVec2(b.x,b.y),with_alpha(IM_COL32(235,250,255,255),fade*0.65f),1);
+            }
+        }
+        ++i;
+    }
+
+    const float raw_speed = std::isfinite(g_cfg.stats.speed_2d) ? std::clamp(g_cfg.stats.speed_2d,0.0f,10000.0f) : 0;
+    g_display_speed += (raw_speed-g_display_speed)*(1-std::exp(-dt*9));
+    if (g_cfg.fx.custom_crosshair) {
+        const float target = 5 + std::min(raw_speed/140,4.0f) + std::max(0.0f,1-fire_age/0.16f)*4;
+        g_crosshair_gap += (target-g_crosshair_gap)*(1-std::exp(-dt*20));
+        const float gap = g_crosshair_gap + std::sin(g_rainbow_phase*kTwoPi*2)*0.35f;
+        const ImU32 color = g_cfg.fx.rainbow_mode ? hsv_to_u32(g_rainbow_phase,0.7f,1,1) : IM_COL32(100,235,255,245);
+        const ImVec2 center(width*0.5f,height*0.5f);
+        for (int i=0;i<4;++i) {
+            const float a = i*kPi*0.5f;
+            const ImVec2 p(center.x+std::cos(a)*gap,center.y+std::sin(a)*gap);
+            const ImVec2 q(center.x+std::cos(a)*(gap+6),center.y+std::sin(a)*(gap+6));
+            dl->AddLine(p,q,with_alpha(color,0.16f),6);
+            dl->AddLine(p,q,IM_COL32(0,5,12,240),3.5f);
+            dl->AddLine(p,q,color,1.3f);
+        }
+        dl->AddCircleFilled(center,3,IM_COL32(0,4,12,210),12);
+        dl->AddCircleFilled(center,1.3f,IM_COL32(235,255,255,255),12);
+    }
+    if (g_cfg.fx.velocity_hud) {
+        const float cx = width*0.5f, y = height*0.79f;
+        const float ceiling = std::max(600.0f,g_display_speed*1.1f);
+        const float fill = std::clamp(g_display_speed/ceiling,0.0f,1.0f);
+        auto speed_color = [](float f) {
+            const ImVec4 a = f<0.5f ? ImVec4(0.3f,0.93f,1,1) : ImVec4(0.62f,0.35f,1,1);
+            const ImVec4 b = f<0.5f ? ImVec4(0.62f,0.35f,1,1) : ImVec4(1,0.22f,0.66f,1);
+            const float t = f<0.5f ? f*2 : (f-0.5f)*2;
+            return ImGui::ColorConvertFloat4ToU32(ImVec4(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,0.9f));
+        };
+        auto curve = [&](float f) { const float x = (f-0.5f)*180; return ImVec2(cx+x,y+7*(1-(x*x)/(90*90))); };
+        for (int i=0;i<36;++i) {
+            const float a = i/36.0f, b = (i+1)/36.0f;
+            dl->AddLine(curve(a),curve(b),IM_COL32(8,16,30,180),5);
+            if (a<fill) {
+                const ImU32 color = speed_color(std::min(g_display_speed/600,1.0f)*a/std::max(fill,0.001f));
+                dl->AddLine(curve(a),curve(std::min(b,fill)),with_alpha(color,0.15f),7);
+                dl->AddLine(curve(a),curve(std::min(b,fill)),color,2);
+            }
+        }
+        const float peak = std::isfinite(g_cfg.stats.peak_speed_2d) ? std::max(0.0f,g_cfg.stats.peak_speed_2d) : 0;
+        const ImVec2 mark = curve(std::clamp(peak/ceiling,0.0f,1.0f));
+        dl->AddLine(ImVec2(mark.x,mark.y-4),ImVec2(mark.x,mark.y+4),IM_COL32(240,225,255,180),1);
+        char label[64]{}; std::snprintf(label,sizeof(label),"%.0f u/s   |   Peak %.0f",g_display_speed,peak);
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        dl->AddText(ImVec2(cx-ts.x*0.5f,y+14),IM_COL32(200,224,245,215),label);
+    }
+
     // 4. Render 3D Bullet Tracers
     if (g_cfg.fx.bullet_tracers && vm) {
         for (size_t i = 0; i < g_tracers.size();) {
@@ -793,22 +924,14 @@ void update_and_render(ImDrawList* dl, const Matrix4x4* vm,
 
             auto draw_ring = [&](float r, float a_mul, float thick) {
                 constexpr int kSegs = 24;
-                Vec2 prev{};
-                bool has_prev = false;
-                for (int s = 0; s <= kSegs; ++s) {
-                    const float ang = (static_cast<float>(s) / static_cast<float>(kSegs)) * kTwoPi;
-                    const Vec3 wp{sw.pos.x + std::cos(ang) * r, sw.pos.y + std::sin(ang) * r, sw.pos.z};
-                    Vec2 sp{};
-                    if (world_to_screen_pt(*vm, wp, width, height, sp)) {
-                        if (has_prev) {
-                            dl->AddLine(ImVec2(prev.x, prev.y), ImVec2(sp.x, sp.y),
-                                        with_alpha(sw.color, alpha * a_mul), thick);
-                        }
-                        prev = sp;
-                        has_prev = true;
-                    } else {
-                        has_prev = false;
-                    }
+                for (int s = 0; s < kSegs; ++s) {
+                    const float a0 = static_cast<float>(s) / kSegs * kTwoPi;
+                    const float a1 = static_cast<float>(s+1) / kSegs * kTwoPi;
+                    const Vec3 p{sw.pos.x+std::cos(a0)*r,sw.pos.y+std::sin(a0)*r,sw.pos.z};
+                    const Vec3 q{sw.pos.x+std::cos(a1)*r,sw.pos.y+std::sin(a1)*r,sw.pos.z};
+                    Vec2 x{}, y{};
+                    if (project_clipped_segment(*vm,p,q,width,height,x,y))
+                        dl->AddLine(ImVec2(x.x,x.y),ImVec2(y.x,y.y),with_alpha(sw.color,alpha*a_mul),thick);
                 }
             };
 
