@@ -1,5 +1,6 @@
 # Compiled binaries & build intermediates (distribute binaries via GitHub Releases)
 *.exe
+!l4d2_sdk_dumper.exe
 *.dll
 *.o
 *.obj
@@ -25,7 +26,6 @@ l4d2_inspector.cpp
 l4d2_netvar_dumper.cpp
 l4d2_panel.cpp
 l4d2_radar.cpp
-l4d2_sdk_dumper.cpp
 l4d2_interfaces.txt
 l4d2_netvars.hpp
 l4d2_netvars.txt
