@@ -5,6 +5,7 @@
 
 #include "../../third_party/imgui/imgui.h"
 #include "../core/config.hpp"
+#include "../features/fastuse.hpp"
 #include "../features/fx.hpp"
 
 namespace suite::ui {
@@ -482,6 +483,7 @@ void render_movement_page() {
         begin_card("card_move_util", "GROUND & UTILITY", 196.0f);
         ImGui::Checkbox("Ground Pre-Strafe", &g_cfg.move.ground_prestrafe);
         hover_tip("地面大幅度转向（>2.5°/tick）时辅助切角（默认关闭，保证笔直走路）");
+        ImGui::SameLine(145.0f);
         ImGui::Checkbox("Fast Stop", &g_cfg.move.fast_stop);
         hover_tip("松开方向键瞬间反拉急停，消除高速滑行惯性");
         ImGui::Checkbox("Anti-Slow", &g_cfg.move.anti_slow);
@@ -491,6 +493,27 @@ void render_movement_page() {
         hover_tip("45° 斜角静默极速爬梯（约 1.41× 速度）");
         ImGui::Checkbox("EdgeJump [F9]", &g_cfg.move.edge_jump);
         hover_tip("按住左 Alt 在平台边缘精确起跳（快捷键 F9）");
+        ImGui::Separator();
+        ImGui::Checkbox("Silent Auto-Revive", &g_cfg.move.auto_revive);
+        hover_tip("进入倒地/挂边队友最大合法交互半径时，360° 静默拉起（不晃镜头，跳跃/右键随时打断）");
+        ImGui::Checkbox("Use/Heal Latch", &g_cfg.move.use_heal_latch);
+        hover_tip("点一下 E 拉人或点一下打包/电击器即自动维持至完成（跳跃/推搡/切枪立刻取消）");
+        ImGui::SameLine(145.0f);
+        ImGui::Checkbox("Instant Swap", &g_cfg.move.finish_weapon_swap);
+        hover_tip("救人或打包/吃药结束的精确同一 Tick 自动切回主武器，消除收手空窗");
+        end_card();
+
+        ImGui::Spacing();
+
+        begin_card("card_move_host", "HOST RULES", 150.0f);
+        ImGui::Checkbox("Fast Use (Host)", &g_cfg.move.fast_use);
+        hover_tip("仅本地主机生效：直接缩放服务端 use 动作时长（医疗包/电击器/救人/弹药包/升级包/油桶/可乐），不依赖发包");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##fastuse_mult", &g_cfg.move.fast_use_mult, 1.0f, 20.0f, "Use Speed  %.1fx");
+        hover_tip("服务端动作时长 = 原始值 ÷ 倍率（下限 0.10s）；对本地主机全体幸存者生效，关闭或卸载自动还原");
+        ImGui::TextColored(kMutedText, "Server: %s   |   Scaled: %d cvars",
+                           fastuse::is_host() ? "LOCAL HOST" : "NOT HOST",
+                           g_cfg.stats.fast_use_count);
         end_card();
 
         ImGui::TableNextColumn();

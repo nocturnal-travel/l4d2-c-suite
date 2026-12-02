@@ -17,7 +17,8 @@ Left 4 Dead 2 (32-bit Source Engine / Direct3D 9) 内部研究与娱乐套件，
 - **FX & Audio（视听反馈与枪声控制）**：
   - **3D 视觉特效**：近裁剪面防反拉 **3D 霓虹激光弹道**、击杀 **3D 双层冲击波环 + 物理火花粒子炸裂**、**3D 击杀/爆头飘字**、动态准星 X 命中叉、击杀屏幕边缘辉光脉冲、**连杀横幅（`DOUBLE KILL` → `GODLIKE!`）与右上角击杀播报**、视野外特感方向预警箭头以及全局 Rainbow RGB 模式。
   - **零依赖合成音效与关枪声**：内置 44.1kHz 16-bit 内存 WAV 合成器（无需外部音频文件），提供 **Skeet Metallic / Valorant Crystal / Retro Arcade / Heavy Bass** 4 套音效包、连杀五声音阶升调与菜单一键试听；通过 `IEngineSound` VMT Hook 实现 **Mute Gunshots（精准屏蔽全部/仅本地枪声）**，完整保留特感提示音、换弹声与击杀音效。
-- **Movement & Speed Engine**：1-tick Bunnyhop、基于 `server.dll` `AirAccelerate` 零掉速圆的全向空中加速（倍速期滚动物理同步）、**Fast Stop 急停**、可选 **Ground Pre-Strafe**、防减速连跳、45° 极速爬梯、EdgeJump、**`CL_Move` 连续多帧倍速引擎（`1.05×`–`8.00×` 小数累加平滑加速，支持热键与常驻）**、**AirStuck 空中定格** 与实时地速遥测。
+- **Movement & Speed Engine**：1-tick Bunnyhop、基于 `server.dll` `AirAccelerate` 零掉速圆的全向空中加速（倍速期滚动物理同步）、**Fast Stop 急停**、可选 **Ground Pre-Strafe**、防减速连跳、45° 极速爬梯、EdgeJump、**Silent Auto-Revive（360° 静默极限距离自动拉人）/ Use-Heal Latch（自动维持拉人/打包）/ Instant Swap（结束零帧切回主武器）**、**`CL_Move` 连续多帧倍速引擎（`1.05×`–`8.00×` 小数累加平滑加速，支持热键与常驻）**、**AirStuck 空中定格** 与实时地速遥测。
+- **Host Rules（本地主机）**：进程内直写 `server.dll` 的 use 时长 ConVar，医疗包 / 电击器 / 救人 / 弹药包 / 升级包 / 油桶 / 可乐按 **1×–20×** 缩短，关闭或按 DEL 卸载自动还原；菜单实时显示实际生效的 cvar 数量。`CLC_Move` 批处理只能给动作一个批长的提前量、并做 DoubleTap 式爆发，压不动持续计时，详见 [`docs/fastuse-packet-analysis.md`](docs/fastuse-packet-analysis.md)。
 - **UI & Config**：Direct3D 9 内部 ImGui 菜单（v1.91.8，含独立 `FX & Audio` 页签）、3 槽位本地 `.ini` 配置读写、模块地址与事件日志面板、一键安全恢复全部 VMT / Trampoline Hook 并卸载。
 
 ## 快速使用（推荐单人 `-insecure` 模式）
@@ -69,8 +70,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Compiler "C:\msys64\mingw3
 
 ## 偏移与版本说明
 
-- `l4d2_sdk_offsets.hpp` 与 `src/core/sdk.hpp` 中的 RVA/偏移基于 **2026-11-27** 实测的 Steam 版 L4D2 `client.dll` / `engine.dll` 构建。
-- 如果游戏后续更新导致偏移变化，请更新 `l4d2_sdk_offsets.hpp` 与 `src/core/sdk.hpp` 中对应的偏移常量后再重新编译。
+- `l4d2_sdk_offsets.hpp` 由根目录附带的 `l4d2_sdk_dumper.cpp`（预编译产物：`l4d2_sdk_dumper.exe`）从运行中的 `left4dead2.exe` 自动导出，并与 `src/core/sdk.hpp` 共同基于 **2026-11-27** 实测的 Steam 版 L4D2 `client.dll` / `engine.dll` 构建。
+- 如果游戏后续更新导致偏移变化，进入游戏后运行 `l4d2_sdk_dumper.exe` 重新生成 `l4d2_sdk_offsets.hpp`，并同步核对 `src/core/sdk.hpp` 中的常量后重新编译即可。
 
 ## 致谢与协议
 

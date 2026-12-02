@@ -127,6 +127,13 @@ struct MovementConfig {
     bool airstuck_enabled = false;  // Hold key to freeze mid-air
     bool airstuck_air_only = true;
     int airstuck_key = 4;           // Default 'V'
+
+    bool auto_revive = true;        // Silent 360° auto-revive at max server +use radius
+    bool use_heal_latch = true;     // Auto-hold revive/medkit/defib until progress finishes
+    bool finish_weapon_swap = true; // Zero-tick switch back to combat weapon when revive/heal completes
+
+    bool fast_use = false;          // Host-only: scale server use-action ConVars (true FastUse)
+    float fast_use_mult = 5.0f;     // 1.0 .. 20.0, duration = base / multiplier
 };
 
 struct DebugOverlayConfig {
@@ -219,6 +226,8 @@ struct TelemetryState {
     bool speedhack_active = false;
     bool airstuck_active = false;
     float active_speed_factor = 1.0f;
+    bool fast_use_active = false;
+    int fast_use_count = 0;
     bool cl_move_hooked = false;
     bool sound_hooked = false;
     uint32_t cl_move_addr = 0;
@@ -621,6 +630,11 @@ private:
         field("move.airstuck", move.airstuck_enabled);
         field("move.airstuck_air", move.airstuck_air_only);
         field("move.airstuck_key", move.airstuck_key);
+        field("move.auto_revive", move.auto_revive);
+        field("move.use_heal_latch", move.use_heal_latch);
+        field("move.finish_swap", move.finish_weapon_swap);
+        field("move.fast_use", move.fast_use);
+        field("move.fast_use_mult", move.fast_use_mult);
         field("radar.enabled", radar.enabled);
         field("radar.size", radar.size_px);
         field("radar.range", radar.range_units);

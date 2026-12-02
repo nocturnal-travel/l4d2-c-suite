@@ -56,6 +56,8 @@ $dllSources = @(
     (Join-Path $root "src\features\prediction.cpp"),
     (Join-Path $root "src\features\hitbox_autowall.cpp"),
     (Join-Path $root "src\features\antiaim.cpp"),
+    (Join-Path $root "src\features\assist.cpp"),
+    (Join-Path $root "src\features\fastuse.cpp"),
     (Join-Path $root "src\features\speed.cpp"),
     (Join-Path $root "src\features\aimbot.cpp"),
     (Join-Path $root "src\features\movement.cpp"),

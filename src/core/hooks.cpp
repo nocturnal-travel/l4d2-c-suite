@@ -16,7 +16,9 @@
 #include "../../third_party/imgui/imgui_impl_win32.h"
 #include "../features/aimbot.hpp"
 #include "../features/antiaim.hpp"
+#include "../features/assist.hpp"
 #include "../features/esp.hpp"
+#include "../features/fastuse.hpp"
 #include "../features/fx.hpp"
 #include "../features/movement.hpp"
 #include "../features/radar.hpp"
@@ -428,15 +430,25 @@ bool __thiscall hk_create_move(void* ecx, float flInputSampleTime, CUserCmd* cmd
     const float desired_fwd = cmd->forwardmove;
     const float desired_side = cmd->sidemove;
 
-    // 2. Run Ragebot + Anti-Aim
-    const bool silent_aim = aimbot::on_create_move(cmd, send_packet);
+    // 2. Run Silent 360° Auto-Revive & Use/Heal Latch / Zero-Tick Finish Swap
+    const auto assist_res = assist::on_create_move(cmd);
+    if (assist_res == assist::Result::SilentUse) {
+        antiaim::fix_movement(cmd, cam_yaw, desired_fwd, desired_side);
+        speed::enforce_send_packet(send_packet);
+        return false;
+    }
 
-    // 3. Single authoritative distortion-free movement fix from clean camera yaw to final cmd->viewangles
+    // 3. Run Ragebot + Anti-Aim (pause firing/AA while actively latching a revive or heal)
+    const bool silent_aim = (assist_res == assist::Result::HoldingAction)
+        ? false
+        : aimbot::on_create_move(cmd, send_packet);
+
+    // 4. Single authoritative distortion-free movement fix from clean camera yaw to final cmd->viewangles
     if (silent_aim || std::fabs(normalize_deg(cmd->viewangles.y - cam_yaw)) > 1e-3f) {
         antiaim::fix_movement(cmd, cam_yaw, desired_fwd, desired_side);
     }
 
-    // 4. Authoritative command batching during speedhack CL_Move loops
+    // 5. Authoritative command batching during speedhack CL_Move loops
     speed::enforce_send_packet(send_packet);
     return silent_aim ? false : ret;
 }
@@ -562,6 +574,9 @@ HRESULT APIENTRY hk_reset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* params) 
 
 HRESULT APIENTRY hk_present(IDirect3DDevice9* dev, const RECT* src, const RECT* dst,
                             HWND dst_hwnd, const RGNDATA* dirty) {
+    // Host-side FastUse pump: scales / restores server use-duration ConVars.
+    fastuse::tick();
+
     if (!g_cfg.unload_requested.load(std::memory_order_relaxed) &&
         (!g_bound_device || dev == g_bound_device)) {
         // Present fires strictly once per displayed frame -> accurate real FPS
@@ -721,7 +736,9 @@ bool install() {
 
 void uninstall() {
     g_cfg.unload_requested.store(true);
+    assist::reset();
     speed::reset();
+    fastuse::reset();
     fx::shutdown();
     g_cfg.ui.menu_open = false;
     g_cfg.aa.thirdperson = false;
